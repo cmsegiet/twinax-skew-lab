@@ -4,24 +4,39 @@ twinax_sim.py: coupled-line skew simulator for a twinax differential pair.
 Model summary
 -------------
 The pair is a 2-conductor + shield multiconductor transmission line (MTL)
-described by 2x2 per-unit-length L and C matrices.  The nominal (symmetric)
-line is set by its modal parameters:
+described by 2x2 per-unit-length L and C matrices built from physical inputs:
 
-    Z_odd  = z0 (50 ohm -> 100 ohm differential),  tau_odd = sqrt(eps_mean)/c
-    Z_even = ze,                                    tau_even = tau_odd + d_eo
+    k_geo  = Lm/Ls       geometric coupling (spacing, shield).  In air the
+                         capacitive coupling equals it, so L*C_air = I/c^2.
+    inhom  = h           dielectric inhomogeneity: the Dk excess seen by the
+                         coupling (mutual) field relative to the self field,
+                         (eps_m - 1) = (1 + h)(eps_s - 1).  h = 0 is a
+                         homogeneous fill (even and odd modes equally fast).
+    eps_mean             effective Dk of the odd (differential) mode
+    z0                   odd-mode impedance (50 ohm -> 100 ohm differential)
 
-so the even and odd modes can travel at different velocities, as they do in
-dual-extruded twinax (even mode faster, d_eo < 0).  This mode-velocity split
-is what makes the energy launched on one leg beat between P and N along the
-cable, and it produces the frequency-periodic intra-pair skew seen in
-measured twinax (Nozadze et al., arXiv:2511.01787, Figs. 4b and 6).
+    L = Ls [[1, k], [k, 1]],   C = Cs_air [[eps_s, -k eps_m], [-k eps_m, eps_s]]
+    k_C = Cm/Cs = k eps_m / eps_s,   eps_odd = (eps_s + k eps_m)/(1 + k),
+    eps_even = (eps_s - k eps_m)/(1 - k)
 
-Asymmetry and periodic structure are applied leg by leg:
+Ze, the mode-velocity split d_eo = tau_even - tau_odd, and the skew beat period
+1/(|d_eo| L) are therefore derived, not set.  They vanish together as k -> 0
+or as the fill becomes homogeneous (h -> 0 or eps_mean -> 1).  h > 0 (the
+coupling field sees more dielectric than the self field) makes the even mode
+faster, as reported for dual-extruded twinax (Nozadze et al., arXiv:2511.01787,
+Sec. II-A, citing Liu et al. 2023).  The energy launched on one leg then beats
+between P and N along the cable, producing the frequency-periodic intra-pair
+skew of the paper's Figs. 4b and 6.
 
-    eps_x(z) = eps_mean * (1 + dk_amp * s(2*pi*z/pitch + phi_x)) * (1 +/- dk_imb/2)
-    C(z) = D G^-1 C0 G^-1 D,  L(z) = G L0 G
-    D = diag(sqrt(eps_P/eps_mean), sqrt(eps_N/eps_mean))
-    G = diag(sqrt(1 + z_amp*s_P), sqrt(1 + z_amp*s_N))      (geometric Z ripple)
+Asymmetry and periodic structure are applied leg by leg.  Each leg's
+insulation Dk is scaled by (1 + d_x(z)), with
+    d_x(z) = (1 + dk_amp s(2 pi z/pitch + phi_x)) (1 +/- dk_imb/2) - 1.
+That scales the dielectric excess under the leg by
+s_x = (eps_s (1 + d_x) - 1)/(eps_s - 1).  The self term uses eps_s (1 + d_x),
+and the mutual term uses 1 + (eps_m - 1)(s_P + s_N)/2.  A Dk ripple therefore
+also modulates k_C and the local mode-velocity split when h != 0.  A
+geometric Z ripple G = diag(sqrt(1 + z_amp s_x)) scales L -> G L G and
+C -> G^-1 C G^-1.
 
 Each period is cut into SEG_PER_PERIOD slices.  Each slice's 4x4 chain matrix
 is exp(-A*l), where A = [[0, Z'], [Y', 0]] is written in normalised
@@ -58,8 +73,8 @@ DEFAULTS = {
     "jitter_pct": 0.0,
     "harm_pct": 0.0,
     "dk_imb_pct": 0.1,       # static P/N Dk imbalance, % (distributed skew source)
-    "ze": 70.0,              # even-mode impedance, ohm (z0 = odd-mode)
-    "d_eo_ps_m": -35.0,      # tau_even - tau_odd, ps/m (negative: even faster)
+    "k_geo": 0.16,           # geometric (inductive) coupling Lm/Ls
+    "inhom": 0.13,           # dielectric inhomogeneity h; >0 -> even mode faster
     "pre_skew_ps": 0.0,      # SE delay on P in front of the cable, ps
     "loss_db_m_1g": 0.55,
     "tan_d": 0.0004,
@@ -81,9 +96,10 @@ def _profile(theta, harm):
     return (np.sin(theta) + 0.6 * harm * np.sin(2 * theta) + 0.4 * harm * np.sin(3 * theta)) / pk
 
 
-def _leg_eps(theta, p, phase, sign):
+def _leg_delta(theta, p, phase, sign):
+    """Fractional Dk change of one leg's insulation."""
     s = _profile(theta + phase, p["harm_pct"] / 100.0)
-    return p["eps_mean"] * (1.0 + p["dk_amp_pct"] / 100.0 * s) * (1.0 + sign * p["dk_imb_pct"] / 200.0)
+    return (1.0 + p["dk_amp_pct"] / 100.0 * s) * (1.0 + sign * p["dk_imb_pct"] / 200.0) - 1.0
 
 
 def _leg_g(theta, p, phase):
@@ -101,19 +117,36 @@ def _gamma_odd(f, p):
 # ----------------------------------------------------------------------------
 # 4x4 chain-matrix machinery (batched over frequency: shape (F,4,4))
 # ----------------------------------------------------------------------------
-def _nominal_LC(p):
-    zo, ze = p["z0"], p["ze"]
-    t_o = math.sqrt(p["eps_mean"]) / C0
-    t_e = t_o + p["d_eo_ps_m"] * 1e-12
-    if t_e <= 0.2 * t_o:
-        t_e = 0.2 * t_o
-    lp, lm_ = ze * t_e, zo * t_o            # Ls+Lm, Ls-Lm
-    cm_, cp = t_e / ze, t_o / zo            # Cs-Cm, Cs+Cm
-    ls, lmu = 0.5 * (lp + lm_), 0.5 * (lp - lm_)
-    cs, cmu = 0.5 * (cp + cm_), 0.5 * (cp - cm_)
-    L0 = np.array([[ls, lmu], [lmu, ls]])
-    Cm = np.array([[cs, -cmu], [-cmu, cs]])
-    return L0, Cm
+def _coupling(p):
+    """Nominal symmetric line from k_geo, inhom, eps_mean (odd mode) and z0."""
+    k = min(max(p["k_geo"], 0.0), 0.45)
+    h = p["inhom"]
+    eo = p["eps_mean"]
+    a = (eo - 1.0) * (1.0 + k) / (1.0 + k * (1.0 + h))     # eps_s - 1
+    eps_s = 1.0 + a
+    eps_m = 1.0 + a * (1.0 + h)
+    eps_e = (eps_s - k * eps_m) / (1.0 - k)
+    ls = p["z0"] / C0 * math.sqrt((eps_s + k * eps_m) / ((1.0 - k) * (1.0 - k * k)))
+    cs_air = 1.0 / (C0 * C0 * ls * (1.0 - k * k))
+    t_o, t_e = math.sqrt(eo) / C0, math.sqrt(eps_e) / C0
+    ze = p["z0"] * math.sqrt((1 + k) * (eps_s + k * eps_m) / ((1 - k) * (eps_s - k * eps_m)))
+    return dict(k=k, h=h, a=a, eps_s=eps_s, eps_m=eps_m, eps_e=eps_e, ls=ls, cs_air=cs_air,
+                t_o=t_o, t_e=t_e, d_eo=t_e - t_o, ze=ze, k_c=k * eps_m / eps_s)
+
+
+def _local_LC(cp, dP, dN, gP, gN):
+    """Per-unit-length L, C for local leg Dk changes dP, dN and Z factors gP, gN."""
+    k, a, es = cp["k"], cp["a"], cp["eps_s"]
+    eP, eN = es * (1.0 + dP), es * (1.0 + dN)
+    if a > 1e-12:
+        sP, sN = (eP - 1.0) / a, (eN - 1.0) / a
+    else:
+        sP = sN = 1.0
+    em = 1.0 + (cp["eps_m"] - 1.0) * 0.5 * (sP + sN)
+    rg = math.sqrt(gP * gN)
+    L = cp["ls"] * np.array([[gP, k * rg], [k * rg, gN]])
+    C = cp["cs_air"] * np.array([[eP / gP, -k * em / rg], [-k * em / rg, eN / gN]])
+    return L, C
 
 
 def _expm_batch(M):
@@ -276,18 +309,14 @@ def simulate(params=None):
     w = 2 * np.pi * f
     L = p["length_m"]
     Rf = 2 * p["z0"] * p["loss_db_m_1g"] / 8.685889638 * np.sqrt(f / 1e9)
-    L0, Cn = _nominal_LC(p)
+    cp = _coupling(p)
     phP, phN = 0.0, math.radians(p["leg_phase_deg"])
     pitch_nom = p["pitch_mm"] / 1000.0
     counts, pitches, rem = _block_plan(p)
 
     def slice_LC(theta):
-        eP, eN = _leg_eps(theta, p, phP, +1), _leg_eps(theta, p, phN, -1)
-        gP, gN = _leg_g(theta, p, phP), _leg_g(theta, p, phN)
-        D = np.diag([math.sqrt(eP / p["eps_mean"]), math.sqrt(eN / p["eps_mean"])])
-        G = np.diag([math.sqrt(gP), math.sqrt(gN)])
-        Gi = np.linalg.inv(G)
-        return G @ L0 @ G, D @ Gi @ Cn @ Gi @ D
+        return _local_LC(cp, _leg_delta(theta, p, phP, +1), _leg_delta(theta, p, phN, -1),
+                         _leg_g(theta, p, phP), _leg_g(theta, p, phN))
 
     # ---- cascade the cable --------------------------------------------------
     total = None
@@ -367,17 +396,21 @@ def simulate(params=None):
             continue
         loc = (np.arange(int(n_k) * 32) + 0.5) / 32.0
         zs.append(z0c + loc * pk)
-        ep_l.append(_leg_eps(2 * np.pi * loc, p, phP, 1.0))
-        en_l.append(_leg_eps(2 * np.pi * loc, p, phN, -1.0))
+        ep_l.append(_leg_delta(2 * np.pi * loc, p, phP, 1.0))
+        en_l.append(_leg_delta(2 * np.pi * loc, p, phN, -1.0))
         z0c += n_k * pk
     if rem > 1e-9:
         npts = max(2, int(math.ceil(rem / pitch_nom * 32)))
         loc = (np.arange(npts) + 0.5) / npts * rem
         zs.append(z0c + loc)
-        ep_l.append(_leg_eps(2 * np.pi * loc / pitch_nom, p, phP, 1.0))
-        en_l.append(_leg_eps(2 * np.pi * loc / pitch_nom, p, phN, -1.0))
+        ep_l.append(_leg_delta(2 * np.pi * loc / pitch_nom, p, phP, 1.0))
+        en_l.append(_leg_delta(2 * np.pi * loc / pitch_nom, p, phN, -1.0))
     z = np.concatenate(zs)
-    ep, en = np.concatenate(ep_l), np.concatenate(en_l)
+    # isolated leg = one conductor over the shield with the other removed:
+    # tau_x = sqrt(Ls * Cs_air * eps_s (1 + d_x)); shown as local effective Dk
+    iso = 1.0 / (1.0 - cp["k"] ** 2)
+    ep = cp["eps_s"] * (1.0 + np.concatenate(ep_l)) * iso
+    en = cp["eps_s"] * (1.0 + np.concatenate(en_l)) * iso
     dz = np.diff(np.concatenate([[0.0], (z[:-1] + z[1:]) / 2, [L]]))
     skew_z = np.cumsum((np.sqrt(ep) - np.sqrt(en)) / C0 * dz)
     skew_iso = float(skew_z[-1]) + p["pre_skew_ps"] * 1e-12
@@ -425,8 +458,8 @@ def simulate(params=None):
     # ---- markers & summary ---------------------------------------------------
     f_bragg = C0 / (2 * pitch_nom * math.sqrt(p["eps_mean"]))
     braggs = [n * f_bragg for n in range(1, 12) if n * f_bragg <= f[-1]]
-    d_eo_tot = abs(p["d_eo_ps_m"]) * 1e-12 * L
-    f_beat = (1.0 / d_eo_tot) if d_eo_tot > 0 else None
+    d_eo_tot = abs(cp["d_eo"]) * L
+    f_beat = (1.0 / d_eo_tot) if d_eo_tot > 1e-16 else None
     beats = [n * f_beat for n in range(1, 40) if f_beat and n * f_beat <= f[-1]]
 
     il_dd, il_ref = db(sdd21), db(ref)
@@ -475,7 +508,11 @@ def simulate(params=None):
             "n_periods": int(np.sum(counts)),
             "remainder_mm": rem * 1000.0,
             "recip_err": recip_err,
-            "k_coupling": (p["ze"] - p["z0"]) / (p["ze"] + p["z0"]),
+            "k_coupling": cp["k"],
+            "k_c": cp["k_c"],
+            "ze_ohm": cp["ze"],
+            "d_eo_ps_m": cp["d_eo"] * 1e12,
+            "eps_even": cp["eps_e"],
         },
     }
 

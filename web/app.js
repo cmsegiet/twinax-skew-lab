@@ -7,17 +7,18 @@
   // ------------------------------------------------------------ controls
   const PRIMARY = [
     { key: "pitch_mm", label: "Pitch period Λ", min: 1, max: 30, step: 0.1, val: 6, unit: "mm", fmt: 1,
-      hint: "Period of the extrusion, twist or wrap variation" },
+      hint: "Period of the extrusion or shield-wrap variation (twinax legs run parallel, not twisted)" },
     { key: "dk_amp_pct", label: "Dk variation amplitude", min: 0, max: 5, step: 0.05, val: 1.5, unit: "% pk", fmt: 2,
       hint: "Peak periodic deviation of each leg's effective Dk" },
     { key: "length_m", label: "Cable length", min: 0.25, max: 5, step: 0.01, val: 1.5, unit: "m", fmt: 2 },
   ];
   const COUPLING = [
-    { key: "ze", label: "Even-mode impedance Ze", min: 50, max: 90, step: 0.5, val: 70, unit: "Ω", fmt: 1,
-      extra: (v) => ` · k ${((v - 50) / (v + 50)).toFixed(3)}`,
-      hint: "Odd-mode Zo fixed at 50 Ω. 50 Ω means uncoupled legs (stripline-like, constant skew)." },
-    { key: "d_eo_ps_m", label: "Even − odd delay Δτeo", min: -80, max: 40, step: 0.5, val: -35, unit: "ps/m", fmt: 1,
-      hint: "Modal velocity split. Negative: even mode faster (dual-extruded twinax). Sets the skew oscillation period 1/(|Δτeo|·L)." },
+    { key: "k_geo", label: "Geometric coupling k_L", min: 0, max: 0.3, step: 0.005, val: 0.16, unit: "", fmt: 3,
+      extra: () => { const c = derived(); return ` · Ze ${c.ze.toFixed(1)} Ω`; },
+      hint: "Lm/Ls, set by wire spacing and shield. In air, capacitive coupling equals it. 0 means uncoupled legs (stripline-like, constant skew)." },
+    { key: "inhom", label: "Dielectric inhomogeneity h", min: -0.3, max: 0.3, step: 0.005, val: 0.13, unit: "", fmt: 3,
+      extra: () => { const c = derived(); return ` · Δτeo ${c.deo >= 0 ? "+" : "−"}${Math.abs(c.deo).toFixed(1)} ps/m`; },
+      hint: "Dk excess seen by the coupling field relative to each leg's own field. 0: uniform fill, equal mode speeds. Positive: even mode faster (dual-extruded twinax). Negative: odd mode faster. The mode split, and so the skew oscillation period 1/(|Δτeo|·L), scales with k_L, h and Dk − 1." },
     { key: "pre_skew_ps", label: "Lumped delay on P (left end)", min: -5, max: 5, step: 0.05, val: 0, unit: "ps", fmt: 2,
       hint: "Matched delay line before the cable, as in the paper's Figs. 5–6" },
   ];
@@ -40,6 +41,15 @@
   const ALL = [...PRIMARY, ...COUPLING, ...SECONDARY];
   const state = Object.fromEntries(ALL.map((c) => [c.key, c.val]));
 
+  // mirrors twinax_sim._coupling (display only; the engine recomputes it)
+  function derived() {
+    const k = Math.min(Math.max(state.k_geo, 0), 0.45), h = state.inhom, eo = state.eps_mean, c0 = 0.299792458;
+    const a = (eo - 1) * (1 + k) / (1 + k * (1 + h)), es = 1 + a, em = 1 + a * (1 + h);
+    const ee = (es - k * em) / (1 - k);
+    const ze = 50 * Math.sqrt((1 + k) * (es + k * em) / ((1 - k) * (es - k * em)));
+    return { ze, kc: k * em / es, deo: (Math.sqrt(ee) - Math.sqrt(eo)) / c0 * 1000 };
+  }
+
   function buildControls(host, list, primary) {
     for (const c of list) {
       const wrap = document.createElement("div");
@@ -50,29 +60,31 @@
         ${c.hint ? `<div class="hint">${c.hint}</div>` : ""}`;
       host.appendChild(wrap);
       const inp = wrap.querySelector("input");
-      inp.addEventListener("input", () => { state[c.key] = parseFloat(inp.value); showVal(c); schedule(); });
-      showVal(c);
+      inp.addEventListener("input", () => { state[c.key] = parseFloat(inp.value); refreshVals(); schedule(); });
     }
   }
   function showVal(c) {
     document.getElementById("v-" + c.key).textContent = Number(state[c.key]).toFixed(c.fmt) + (c.unit ? " " + c.unit : "") + (c.extra ? c.extra(state[c.key]) : "");
   }
+  function refreshVals() { for (const c of ALL) if (document.getElementById("v-" + c.key)) showVal(c); }
   function setAll(vals) {
     for (const c of ALL) {
       state[c.key] = vals[c.key] ?? c.val;
       document.getElementById("s-" + c.key).value = state[c.key];
-      showVal(c);
     }
+    refreshVals();
     schedule(0);
   }
   buildControls(document.getElementById("primary"), PRIMARY, true);
   buildControls(document.getElementById("coupling"), COUPLING, false);
   buildControls(document.getElementById("secondary"), SECONDARY, false);
+  refreshVals();
 
   const PRESETS = [
     { name: "Default: eccentric extrusion", v: {} },
     { name: "Paper Fig. 6: 2 ps delay line", v: { dk_amp_pct: 0, z_amp_pct: 0, dk_imb_pct: 0, pre_skew_ps: 2 } },
-    { name: "Uncoupled legs (constant skew)", v: { ze: 50, d_eo_ps_m: 0 } },
+    { name: "Uncoupled legs (constant skew)", v: { k_geo: 0 } },
+    { name: "Coupled, uniform fill (h = 0)", v: { inhom: 0, dk_imb_pct: 0.4, dk_amp_pct: 1.0 } },
     { name: "Static Dk imbalance 0.4%", v: { dk_imb_pct: 0.4, dk_amp_pct: 1.0 } },
     { name: "Pitch jitter 4%", v: { jitter_pct: 4 } },
     { name: "Long pitch + harmonics", v: { pitch_mm: 18, harm_pct: 70, dk_amp_pct: 2, z_amp_pct: -0.5 } },
@@ -261,7 +273,7 @@
       kpi("Peak phase skew L→R", fx(S.skew21_pk_ps, 2), "ps", `R→L ${fx(S.skew12_pk_ps, 2)} ps · LF ${fx(S.skew21_lf_ps, 2)}`),
       kpi("Isolated-leg skew", fx(S.skew_iso_ps, 2), "ps", "if legs were uncoupled"),
       kpi("FOM SILD", fx(fom, 3), "dB", `max ${fx(S.sild_max_db, 2)} dB · ` + (S.sild_amb_frac > 0 ? `${fx(S.sild_amb_frac * 100, 1)}% ambiguous` : "BER flat < 0.2"), fomTone),
-      kpi("Skew beat period", S.f_beat_ghz ? fx(S.f_beat_ghz, 2) : "∞", "GHz", `1/(|Δτeo|·L) · k ${fx(S.k_coupling, 2)}`),
+      kpi("Skew beat period", S.f_beat_ghz ? fx(S.f_beat_ghz, 2) : "∞", "GHz", `1/(|Δτeo|·L) · Δτeo ${fx(S.d_eo_ps_m, 1)} ps/m`),
       kpi("TDT skew @ 50%", E["0.5"] == null ? "—" : fx(E["0.5"], 2), "ps", `20% ${ps(E["0.2"])} · 80% ${ps(E["0.8"])}`),
       kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods · τ ${fx(S.delay_ns, 2)} ns`),
       kpi("Worst excess IL", fx(S.worst_excess_db, 2), "dB", `at ${fx(S.worst_excess_ghz, 2)} GHz · SCD21 pk ${S.mc_peak_db <= -119 ? "< −120" : fx(S.mc_peak_db, 1)} dB`),

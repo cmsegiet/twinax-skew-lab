@@ -20,7 +20,7 @@ SDD21 = (S21P+S21N)/2, SCD21 = (S21P−S21N)/2.
 
 ## Coupled-pair model (v2)
 
-The engine now models the pair as a coupled 4-port line (P 1→2, N 3→4), with even/odd impedance and delay (`ze`, `d_eo_ps_m`). It reports the frequency-domain phase skew in both directions, `skew21_ps` and `skew12_ps`, following Nozadze et al., arXiv:2511.01787, Eqs. 2–3. It also implements that paper's de-skew (Eq. 6), SILD (Eq. 7) and FOM SILD (Eq. 8).
+The engine now models the pair as a coupled 4-port line (P 1→2, N 3→4), built from geometric coupling `k_geo` (k_L = Lm/Ls) and dielectric inhomogeneity `inhom` (h, the coupling-field Dk excess relative to the self field). Ze, k_C and the even/odd delay split are derived from these, so physically impossible combinations (for example a mode-velocity split with zero coupling) cannot be set. It reports the frequency-domain phase skew in both directions, `skew21_ps` and `skew12_ps`, following Nozadze et al., arXiv:2511.01787, Eqs. 2–3. It also implements that paper's de-skew (Eq. 6), SILD (Eq. 7) and FOM SILD (Eq. 8).
 
 Validation, run with `python3 twinax_sim.py` and the checks in the commit message:
 - With uncoupled legs and a lumped skew τ, SILD = 20·log10|cos(πfτ)| to within 5×10⁻⁶ dB (paper Eq. 1).
