@@ -2,7 +2,7 @@
 (() => {
   const CSS = getComputedStyle(document.documentElement);
   const col = (v) => CSS.getPropertyValue(v).trim();
-  const C = { p: col("--c-p"), n: col("--c-n"), d: col("--c-d"), ref: col("--c-ref"), mc: col("--c-mc"), acc: col("--accent"), grid: "#20272e", tick: "#7d8994" };
+  const C = { p: col("--c-p"), n: col("--c-n"), d: col("--c-d"), ref: col("--c-ref"), mc: col("--c-mc"), se: col("--c-se"), acc: col("--accent"), grid: "#20272e", tick: "#7d8994" };
 
   // ------------------------------------------------------------ controls
   const PRIMARY = [
@@ -278,7 +278,9 @@
       { label: "Isolated-leg skew Στ_P − Στ_N", color: C.ref, dash: true }] }),
     il: makeChart("c-il", "lg-il", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 3, series: [
       { label: "SDD21", color: C.d, width: 1.8 }, { label: "S′DD21 de-skewed", color: C.acc, width: 1.1, dash: true },
-      { label: "Uniform cable", color: C.ref, dash: true }, { label: "SCD21 (mode conv.)", color: C.mc, width: 1.2 }] }),
+      { label: "Uniform cable", color: C.ref, dash: true }, { label: "SCD21 (mode conv.)", color: C.mc, width: 1.2 },
+      { label: "S21 single-ended P", color: C.p, width: 1 }, { label: "S43 single-ended N", color: C.n, width: 1, dash: true },
+      { label: "S41 P→N forward coupling", color: C.se, width: 1 }] }),
     sild: makeChart("c-sild", "lg-sild", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 4, series: [
       { label: "SILD = |SDD21| − |S′DD21|", color: C.acc, width: 1.6 },
       { label: "Eq. 6 root not unique (>0.05 dB spread)", color: C.mc, width: 0, points: true }] }),
@@ -322,7 +324,10 @@
     il.data.datasets[1].data = xy(f, r.il_dd0);
     il.data.datasets[2].data = xy(f, r.il_ref);
     il.data.datasets[3].data = xy(f, r.scd21);
-    const floor = Math.min(Math.min(...r.il_dd), r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
+    il.data.datasets[4].data = xy(f, r.il_p);
+    il.data.datasets[5].data = xy(f, r.il_n);
+    il.data.datasets[6].data = xy(f, r.fext_pn);
+    const floor = Math.min(Math.min(...r.il_dd), Math.max(-50, Math.min(...r.il_p, ...r.il_n)), r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
     il.options.scales.y.min = Math.max(-80, Math.floor(floor / 10) * 10);
     il.options.scales.y.max = 0;
     il.options.plugins.vmarks.marks = [...braggMarks, ...beatMarks];

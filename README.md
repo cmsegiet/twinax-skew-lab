@@ -46,3 +46,7 @@ Set `xsec=1` (the default in the UI) to derive the coupled-line parameters from 
 ### Co-extruded oval construction
 
 `xs_coex=1` replaces the two round insulations with one oval (stadium) of dielectric around both conductors, as in co-extruded twinax such as Samtec Eye Speed. With `xs_gap_mm=0` the fill is homogeneous, so Δτeo = 0 exactly. Each cell's fill fraction is taken over its in-shield part only, which prevents a false staircase air layer at the foil. Any clearance brings a mode split back: about −7 ps/m at 5 µm and −15 ps/m at 10 µm for 30 AWG, 100 Ω. The UI preset "Samtec-like 30 AWG co-extruded, 1 m" uses d = 0.255 mm, t = 0.232 mm, s = 0.719 mm and Dk 1.7, giving 100.0 Ω. The Dk is an assumption for foamed FEP. Model IL is −4.3 dB at 14 GHz and −6.6 dB at 28 GHz, compared with Samtec's nominal −4.7 and −7.0 dB per metre. The model is optimistic because it leaves out shield loss and roughness.
+
+### Single-ended insertion loss
+
+The IL chart also plots S21 (P through), S43 (N through) and S41 (P→N forward coupling). When the even and odd modes travel at different speeds, a single-ended signal swaps energy between the legs. S21 has nulls and S41 has peaks at f_n = (2n−1)/(2·|Δτeo|·L), which is half the skew-beat spacing, offset by half. SDD21 is unaffected to first order. Output keys: `il_n`, `fext_pn`, plus `se_il_min_db` and `se_il_min_ghz` in `summary`.
