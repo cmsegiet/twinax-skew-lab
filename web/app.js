@@ -10,7 +10,8 @@
       hint: "Period of the extrusion or shield-wrap variation (twinax legs run parallel, not twisted)" },
     { key: "dk_amp_pct", label: "Dk variation amplitude", min: 0, max: 5, step: 0.05, val: 1.5, unit: "% pk", fmt: 2,
       hint: "Peak periodic deviation of each leg's effective Dk" },
-    { key: "length_m", label: "Cable length", min: 0.25, max: 5, step: 0.01, val: 1.5, unit: "m", fmt: 2 },
+    { key: "length_m", label: "Length", min: 0.02, max: 5, step: 0.01, val: 1.5, unit: "m", fmt: 2,
+      extra: (v) => v < 1 ? ` · ${(v / 0.0254).toFixed(1)} in` : "" },
   ];
   const AWG = (d) => Math.round(36 - 39 * Math.log(d / 0.127) / Math.log(92));
   const XSEC = [
@@ -28,6 +29,24 @@
     { key: "xs_gap_mm", label: "Shield clearance", min: 0, max: 0.1, step: 0.005, val: 0.01, unit: "mm", fmt: 3,
       hint: "Air between the insulation and the foil all round. For a co-extruded oval, any clearance reintroduces a mode split." },
   ];
+  const MSEC = [
+    { key: "ms_w_mm", label: "Trace width w", min: 0.04, max: 0.5, step: 0.001, val: 0.155, unit: "mm", fmt: 3,
+      extra: (v) => ` · ${(v / 0.0254).toFixed(1)} mil` },
+    { key: "ms_s_mm", label: "Edge gap s", min: 0.05, max: 2.0, step: 0.005, val: 0.15, unit: "mm", fmt: 3,
+      extra: (v) => ` · s/h ${(v / state.ms_h_mm).toFixed(1)}`,
+      hint: "Edge-to-edge spacing. Widen it to uncouple the legs: k_L, k_C and the mode split all go to zero." },
+    { key: "ms_h_mm", label: "Height to plane h", min: 0.04, max: 0.4, step: 0.005, val: 0.1, unit: "mm", fmt: 3,
+      extra: (v) => ` · ${(v / 0.0254).toFixed(1)} mil` },
+    { key: "ms_t_mm", label: "Copper thickness", min: 0.01, max: 0.07, step: 0.001, val: 0.035, unit: "mm", fmt: 3,
+      hint: "0.035 mm is 1 oz; plated outer layers are often thicker" },
+    { key: "ms_er", label: "Laminate Dk", min: 2.5, max: 4.8, step: 0.01, val: 3.5, unit: "", fmt: 2 },
+    { key: "ms_tand", label: "Laminate tan δ", min: 0, max: 0.02, step: 0.0005, val: 0.002, unit: "", fmt: 4,
+      hint: "Scaled by the odd-mode filling factor; 0.002 is a low-loss laminate, about 0.015–0.02 for standard FR-4" },
+    { key: "ms_mask_mm", label: "Cover over trace", min: 0, max: 0.2, step: 0.005, val: 0, unit: "mm", fmt: 3,
+      hint: "Planar solder mask or embedding dielectric: fills the gap and covers the trace tops by this much. 0 is bare microstrip." },
+    { key: "ms_mask_er", label: "Cover Dk", min: 2.5, max: 4.8, step: 0.01, val: 3.8, unit: "", fmt: 2,
+      hint: "About 3.3–4 for liquid photoimageable solder mask. Set equal to the laminate for an embedded line." },
+  ];
   const DIRECT = [
     { key: "k_geo", label: "Geometric coupling k_L", min: 0, max: 0.3, step: 0.005, val: 0.16, unit: "", fmt: 3,
       extra: () => { const c = derived(); return ` · Ze ${c.ze.toFixed(1)} Ω`; },
@@ -43,8 +62,8 @@
   const SECONDARY = [
     { key: "leg_phase_deg", label: "N-leg phase offset", min: 0, max: 180, step: 5, val: 180, unit: "°", fmt: 0,
       hint: "180° moves dielectric from one leg to the other; 0° is in-phase" },
-    { key: "dk_imb_pct", label: "Static Dk imbalance", min: 0, max: 1, step: 0.01, val: 0.1, unit: "%", fmt: 2,
-      hint: "Constant P/N difference: the distributed skew that coupling redistributes" },
+    { key: "dk_imb_pct", label: "Static Dk imbalance", min: 0, max: 3, step: 0.01, val: 0.1, unit: "%", fmt: 2,
+      hint: "Constant P/N difference, the distributed skew that coupling redistributes (for PCB: glass-weave position under each trace)" },
     { key: "jitter_pct", label: "Pitch irregularity", min: 0, max: 10, step: 0.1, val: 0, unit: "% rms", fmt: 1,
       hint: "Block-to-block pitch variation, which smears the Bragg nulls" },
     { key: "harm_pct", label: "Profile harmonics", min: 0, max: 100, step: 5, val: 0, unit: "%", fmt: 0,
@@ -57,10 +76,11 @@
       hint: "Odd-mode conductor loss, scaling as √f. In cross-section mode it is smooth-copper skin loss from the diameter and spacing." },
     { key: "rise_ps", label: "Stimulus rise time", min: 5, max: 40, step: 1, val: 12, unit: "ps", fmt: 0 },
   ];
-  const ALL = [...PRIMARY, ...XSEC, ...DIRECT, ...COUPLING, ...SECONDARY];
+  const ALL = [...PRIMARY, ...XSEC, ...MSEC, ...DIRECT, ...COUPLING, ...SECONDARY];
   const state = Object.fromEntries(ALL.map((c) => [c.key, c.val]));
   state.xsec = 1;
   state.xs_coex = 0;
+  state.xs_geom = 0;
   let lastParams = null, lastXs = null;
   const DERIVED = { eps_mean: "Mean effective Dk", loss_db_m_1g: "Conductor loss @1 GHz" };
 
@@ -83,7 +103,7 @@
         ${c.hint ? `<div class="hint">${c.hint}</div>` : ""}`;
       host.appendChild(wrap);
       const inp = wrap.querySelector("input");
-      inp.addEventListener("input", () => { state[c.key] = parseFloat(inp.value); refreshVals(); if (c.key.startsWith("xs_")) drawXs(); schedule(); });
+      inp.addEventListener("input", () => { state[c.key] = parseFloat(inp.value); refreshVals(); if (c.key.startsWith("xs_") || c.key.startsWith("ms_")) drawXs(); schedule(); });
     }
   }
   function showVal(c) {
@@ -105,7 +125,7 @@
   function refreshVals() { for (const c of ALL) if (document.getElementById("v-" + c.key)) showVal(c); }
   function setAll(vals) {
     setMode(vals.xsec ?? 0, false);
-    setCon(vals.xs_coex ?? 0, false);
+    setCon(vals.xs_geom ? 2 : (vals.xs_coex ?? 0), false);
     for (const c of ALL) {
       state[c.key] = vals[c.key] ?? c.val;
       document.getElementById("s-" + c.key).value = state[c.key];
@@ -126,14 +146,39 @@
   }
   for (const b of document.querySelectorAll("#xsMode button")) b.addEventListener("click", () => setMode(Number(b.dataset.m)));
   function setCon(c, run = true) {
-    state.xs_coex = c;
+    state.xs_geom = c === 2 ? 1 : 0;
+    state.xs_coex = c === 1 ? 1 : 0;
+    document.getElementById("xsSliders").classList.toggle("hidden", c === 2);
+    document.getElementById("msSliders").classList.toggle("hidden", c !== 2);
     for (const b of document.querySelectorAll("#xsCon button")) b.classList.toggle("on", Number(b.dataset.c) === c);
     drawXs();
     if (run) { refreshVals(); schedule(0); }
   }
   for (const b of document.querySelectorAll("#xsCon button")) b.addEventListener("click", () => setCon(Number(b.dataset.c)));
 
+  function drawMs() {
+    const w = state.ms_w_mm, t = state.ms_t_mm, s = state.ms_s_mm, h = state.ms_h_mm, c = state.ms_mask_mm;
+    const W = 300, H = 150, padx = 14;
+    const spanX = Math.max(2 * w + s, 0.2) * 1.5, spanY = (h + t + c) * 1.9;
+    const sc = Math.min((W - 2 * padx) / spanX, (H - 26) / spanY);
+    const cx = W / 2, yG = H - 16, X = (v) => cx + v * sc, Y = (v) => yG - v * sc, L = (v) => v * sc;
+    const lam = "#3a5a4a", ins = col("--c-n");
+    const mono = 'font-family="JetBrains Mono, monospace"';
+    const half = Math.min(W / 2 - 6, (s / 2 + w) * sc + 60);
+    document.getElementById("xsSvg").innerHTML = `
+      <rect x="${cx - half}" y="${Y(h)}" width="${2 * half}" height="${L(h)}" fill="${lam}" fill-opacity=".55"/>
+      ${c > 0 ? `<rect x="${cx - half}" y="${Y(h + t + c)}" width="${2 * half}" height="${L(t + c)}" fill="${ins}" fill-opacity=".22" stroke="${ins}" stroke-opacity=".5"/>` : ""}
+      <rect x="${cx - half}" y="${yG}" width="${2 * half}" height="4" fill="#c9ced3"/>
+      <rect x="${X(-s / 2 - w)}" y="${Y(h + t)}" width="${L(w)}" height="${Math.max(L(t), 1.5)}" fill="#d08a4a"/>
+      <rect x="${X(s / 2)}" y="${Y(h + t)}" width="${L(w)}" height="${Math.max(L(t), 1.5)}" fill="#d08a4a"/>
+      <text x="${X(-s / 2 - w / 2)}" y="${Y(h + t) - 5}" text-anchor="middle" font-size="11" ${mono} fill="${col("--c-p")}">P</text>
+      <text x="${X(s / 2 + w / 2)}" y="${Y(h + t) - 5}" text-anchor="middle" font-size="11" ${mono} fill="${col("--c-n")}">N</text>
+      <text x="${cx - half + 6}" y="${Y(h / 2) + 4}" font-size="10" ${mono} fill="#c9ced3">εr ${state.ms_er.toFixed(2)}</text>
+      <text x="${cx + half - 6}" y="${Y(h + t + c) - 6}" text-anchor="end" font-size="10" ${mono} fill="#8a96a1">air</text>
+      <text x="${cx}" y="${H - 2}" text-anchor="middle" font-size="9" ${mono} fill="#8a96a1">ground plane</text>`;
+  }
   function drawXs() {
+    if (state.xs_geom === 1) { drawMs(); return; }
     const d = state.xs_d_mm, t = state.xs_t_mm, g = state.xs_gap_mm, s = Math.max(state.xs_s_mm, 1.02 * d);
     const R = d / 2 + t, Rs = R + g, W = 300, H = 150, pad = 14;
     const sc = Math.min((W - 2 * pad) / (s + 2 * Rs), (H - 2 * pad) / (2 * Rs));
@@ -163,10 +208,12 @@
       row("k_L", xs.k_l.toFixed(3)), row("k_C", xs.k_c.toFixed(3)),
       row("h", (xs.inhom >= 0 ? "+" : "") + xs.inhom.toFixed(3)), row("Δτeo", xs.d_eo_ps_m.toFixed(1) + " ps/m"),
       row("loss 1G", xs.loss_db_m_1g.toFixed(2) + " dB/m"), row("grid", (xs.grid_mm * 1000).toFixed(1) + " µm"),
+      ...(xs.geom === "microstrip" ? [row("tan δ eff", xs.tan_eff.toFixed(4)), row("fill (odd)", xs.fill_o.toFixed(3))] : []),
     ].join("");
   }
   buildControls(document.getElementById("primary"), PRIMARY, true);
   buildControls(document.getElementById("xsSliders"), XSEC, false);
+  buildControls(document.getElementById("msSliders"), MSEC, false);
   buildControls(document.getElementById("coupling-direct"), DIRECT, false);
   buildControls(document.getElementById("coupling"), COUPLING, false);
   buildControls(document.getElementById("secondary"), SECONDARY, false);
@@ -174,6 +221,8 @@
   setCon(0, false);
   refreshVals();
 
+  // microstrip presets: 10 in, static weave-like P/N imbalance, no periodic structure
+  const MS = { xsec: 1, xs_geom: 1, length_m: 0.254, dk_amp_pct: 0, z_amp_pct: 0, dk_imb_pct: 1.0, pitch_mm: 6 };
   const PRESETS = [
     { name: "Cross-section: 26 AWG, touching", v: { xsec: 1 } },
     { name: "Direct: eccentric extrusion", v: {} },
@@ -187,6 +236,11 @@
     { name: "Short pitch (2 mm)", v: { pitch_mm: 2, dk_amp_pct: 3 } },
     { name: "Samtec-like 30 AWG co-extruded, 1 m", v: { xsec: 1, xs_coex: 1, xs_d_mm: 0.255, xs_t_mm: 0.232, xs_s_mm: 0.719, xs_er: 1.7, xs_gap_mm: 0, length_m: 1.0, dk_amp_pct: 0.5 } },
     { name: "Same 30 AWG, individually extruded", v: { xsec: 1, xs_coex: 0, xs_d_mm: 0.255, xs_t_mm: 0.232, xs_s_mm: 0.719, xs_er: 1.7, xs_gap_mm: 0, length_m: 1.0, dk_amp_pct: 0.5 } },
+    { name: "Microstrip 100 Ω, tight (s ≈ w), 10 in", v: { ...MS, ms_w_mm: 0.155, ms_s_mm: 0.15 } },
+    { name: "Microstrip 100 Ω, loose (s = 2w)", v: { ...MS, ms_w_mm: 0.189, ms_s_mm: 0.4 } },
+    { name: "Microstrip 100 Ω, uncoupled (s = 1.5 mm)", v: { ...MS, ms_w_mm: 0.199, ms_s_mm: 1.5 } },
+    { name: "Tight microstrip + 20 µm solder mask", v: { ...MS, ms_w_mm: 0.11, ms_s_mm: 0.15, ms_mask_mm: 0.02 } },
+    { name: "Tight, embedded 150 µm (cover Dk = laminate)", v: { ...MS, ms_w_mm: 0.088, ms_s_mm: 0.15, ms_mask_mm: 0.15, ms_mask_er: 3.5 } },
   ];
   const ph = document.getElementById("presets");
   for (const p of PRESETS) {
@@ -278,9 +332,14 @@
       { label: "Isolated-leg skew Στ_P − Στ_N", color: C.ref, dash: true }] }),
     il: makeChart("c-il", "lg-il", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 3, series: [
       { label: "SDD21", color: C.d, width: 1.8 }, { label: "S′DD21 de-skewed", color: C.acc, width: 1.1, dash: true },
-      { label: "Uniform cable", color: C.ref, dash: true }, { label: "SCD21 (mode conv.)", color: C.mc, width: 1.2 },
-      { label: "S21 single-ended P", color: C.p, width: 1 }, { label: "S43 single-ended N", color: C.n, width: 1, dash: true },
-      { label: "S41 P→N forward coupling", color: C.se, width: 1 }] }),
+      { label: "Uniform line", color: C.ref, dash: true }, { label: "SCD21 (mode conv.)", color: C.mc, width: 1.2 }] }),
+    cf: makeChart("c-cf", "lg-cf", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 2, series: [
+      { label: "S21 P through", color: C.p, width: 1.4 }, { label: "S41 FEXT (N far end)", color: C.se, width: 1.3 },
+      { label: "S31 NEXT (N near end)", color: C.acc, width: 1 }, { label: "S11 P return", color: C.ref, width: 1, dash: true }] }),
+    ct: makeChart("c-ct", "lg-ct", { xMin: -0.05, xTitle: "Time after launch (ns)", yTitle: "% of step", y2Title: "P through (%)", tipFmt: 3, series: [
+      { label: "NEXT, N near end", color: C.acc, width: 1.5 }, { label: "FEXT, N far end", color: C.se, width: 1.5 },
+      { label: "K_b = (k_L + k_C)/4 estimate", color: C.acc, width: 1, dash: true },
+      { label: "P far end (right axis)", color: C.ref, width: 1, dash: true, axis: "y2" }] }),
     sild: makeChart("c-sild", "lg-sild", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 4, series: [
       { label: "SILD = |SDD21| − |S′DD21|", color: C.acc, width: 1.6 },
       { label: "Eq. 6 root not unique (>0.05 dB spread)", color: C.mc, width: 0, points: true }] }),
@@ -324,13 +383,36 @@
     il.data.datasets[1].data = xy(f, r.il_dd0);
     il.data.datasets[2].data = xy(f, r.il_ref);
     il.data.datasets[3].data = xy(f, r.scd21);
-    il.data.datasets[4].data = xy(f, r.il_p);
-    il.data.datasets[5].data = xy(f, r.il_n);
-    il.data.datasets[6].data = xy(f, r.fext_pn);
-    const floor = Math.min(Math.min(...r.il_dd), Math.max(-50, Math.min(...r.il_p, ...r.il_n)), r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
+    const floor = Math.min(Math.min(...r.il_dd), r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
     il.options.scales.y.min = Math.max(-80, Math.floor(floor / 10) * 10);
     il.options.scales.y.max = 0;
     il.options.plugins.vmarks.marks = [...braggMarks, ...beatMarks];
+
+    // single-ended coupling, frequency domain
+    const cf = charts.cf;
+    cf.data.datasets[0].data = xy(f, r.il_p);
+    cf.data.datasets[1].data = xy(f, r.fext_pn);
+    cf.data.datasets[2].data = xy(f, r.s31);
+    cf.data.datasets[3].data = xy(f, r.s11);
+    const cfAll = [...r.il_p, ...r.fext_pn, ...r.s31];
+    cf.options.scales.y.min = Math.max(-70, Math.floor(pct(cfAll, 0.01) / 10) * 10);
+    cf.options.scales.y.max = 0;
+    cf.options.plugins.vmarks.marks = [...beatMarks, ...braggMarks];
+
+    // crosstalk step response
+    const ct = charts.ct, tau = S.delay_ns;
+    ct.data.datasets[0].data = xy(r.tc_ns, r.next_t);
+    ct.data.datasets[1].data = xy(r.tc_ns, r.fext_t);
+    ct.data.datasets[2].data = [{ x: 0, y: S.kb_est_pct }, { x: 2 * tau, y: S.kb_est_pct }];
+    ct.data.datasets[3].data = xy(r.tc_ns, r.thru_t);
+    ct.options.scales.x.max = r.tc_ns[r.tc_ns.length - 1];
+    const ctAll = [...r.next_t, ...r.fext_t, S.kb_est_pct, 0];
+    const cl = Math.min(...ctAll), chh = Math.max(...ctAll), cpd = Math.max(0.2, (chh - cl) * 0.1);
+    ct.options.scales.y.min = cl - cpd; ct.options.scales.y.max = chh + cpd;
+    ct.options.scales.y2.min = -5; ct.options.scales.y2.max = 105;
+    ct.options.plugins.vmarks.marks = [{ x: tau, color: C.ref, label: `τ ${tau.toFixed(2)} ns` }, { x: 2 * tau, color: C.ref, label: "2τ", row: 1 }];
+    document.getElementById("ct-tag").textContent =
+      `NEXT ${fx(S.next_pk_pct, 2)}% (K_b ${fx(S.kb_est_pct, 2)}%) · FEXT ${fx(S.fext_pk_pct, 1)}% · |Δτeo|·L ${fx(S.fext_width_ps, 1)} ps`;
 
     // SILD
     const sd = charts.sild;

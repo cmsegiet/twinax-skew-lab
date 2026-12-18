@@ -50,3 +50,27 @@ Set `xsec=1` (the default in the UI) to derive the coupled-line parameters from 
 ### Single-ended insertion loss
 
 The IL chart also plots S21 (P through), S43 (N through) and S41 (P→N forward coupling). When the even and odd modes travel at different speeds, a single-ended signal swaps energy between the legs. S21 has nulls and S41 has peaks at f_n = (2n−1)/(2·|Δτeo|·L), which is half the skew-beat spacing, offset by half. SDD21 is unaffected to first order. Output keys: `il_n`, `fext_pn`, plus `se_il_min_db` and `se_il_min_ghz` in `summary`.
+
+## v4: microstrip cross-section and coupling plots
+
+### Edge-coupled microstrip (`xs_geom=1`)
+`ms_solve(w, t, s, H, er, c, em, res)` solves the pair on a laminate over a ground plane. It uses the same finite-volume Laplace method, on a half domain with a graded rectilinear grid, so every trace edge and layer boundary is exact. Inputs (mm): `ms_w_mm` width, `ms_s_mm` edge gap, `ms_h_mm` height, `ms_t_mm` copper, `ms_er`, `ms_tand`, and an optional planar cover `ms_mask_mm` / `ms_mask_er` that fills the gap and covers the trace tops.
+
+- Validation: a single line matches Hammerstad–Jensen to about 0.5% in Z and εeff. Closed far walls sit 60h + 12w + 6s away (less than about 1% effect on k_L at s = 15h).
+- Conductor loss: Wheeler incremental inductance on the odd mode, smooth copper on traces and plane, grid-stable to about 1%. Dielectric loss: laminate tan δ times the odd-mode filling factor.
+- Results go through the same `_modal()` mapping as twinax (Ze, Zo, εe, εo, k_L, k_C, h), so the coupled 4-port engine is unchanged.
+
+| Preset (10 in, 1% static Dk imbalance) | w / s (mm) | Δτeo (ps/m) | NEXT | FEXT | FOM SILD (dB) |
+|---|---|---|---|---|---|
+| Tight | 0.155 / 0.15 | +483 | 6.2% | −44.7% | 0.005 |
+| Loose | 0.189 / 0.40 | +200 | 1.7% | −41.0% | 0.026 |
+| Uncoupled | 0.199 / 1.5 | +26 | 0.2% | −13.5% | 0.60 |
+| Tight + 20 µm mask | 0.110 / 0.15 | +156 | 8.4% | −36.5% | 0.069 |
+| Embedded 150 µm, Dk 3.5 | 0.088 / 0.15 | −87 | 9.6% | +31.9% | 0.19 |
+
+In microstrip the odd mode is faster (Δτeo > 0) and FEXT is negative. A thick cover reverses both.
+
+### Coupling plots
+- Single-ended coupling vs frequency: S21, S41 (FEXT), S31 (NEXT) and S11, with P driven and the other ports in 50 Ω.
+- Crosstalk step response: NEXT and FEXT on N for a step on P. The weak-coupling estimate K_b = (k_L + k_C)/4 is drawn for reference. The responses are pre-delayed internally so the edge at t = 0 does not wrap around the FFT period.
+- Output keys: `s31`, `s11`, `tc_ns`, `next_t`, `fext_t`, `thru_t`. Summary keys: `next_pk_pct`, `fext_pk_pct`, `kb_est_pct`, `fext_width_ps`.

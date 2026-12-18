@@ -88,6 +88,15 @@ DEFAULTS = {
     "xs_gap_mm": 0.01,        # air clearance between insulation and foil
     "xs_coex": 0.0,           # 1: co-extruded oval dielectric instead of two round insulations
     "xs_res": 3.0,            # field-solver resolution factor
+    "xs_geom": 0.0,           # cross-section family: 0 twinax, 1 edge-coupled microstrip
+    "ms_w_mm": 0.15,          # microstrip trace width
+    "ms_t_mm": 0.035,         # copper thickness
+    "ms_s_mm": 0.15,          # edge-to-edge gap
+    "ms_h_mm": 0.10,          # dielectric height to the reference plane
+    "ms_er": 3.5,             # laminate Dk
+    "ms_mask_mm": 0.0,        # planar cover dielectric above the trace top (fills the gap); 0 = bare
+    "ms_mask_er": 3.8,        # cover (solder mask) Dk
+    "ms_tand": 0.002,         # laminate loss tangent (scaled by the odd-mode filling factor)
     "f_max_ghz": 50.0,
     "n_freq": 2000,
     "rise_ps": 12.0,
@@ -272,7 +281,15 @@ def xsec_solve(d, t, s, er, g=0.0, res=1.0, coex=False):
         out["C0" + name] = 2 * EPS0 * Wa
         if odd:
             out["phi_o"] = phi
-    Ce, Co, Ce0, Co0 = out["Ce"], out["Co"], out["C0e"], out["C0o"]
+    res_d = _modal(out["Ce"], out["Co"], out["C0e"], out["C0o"])
+    res_d.update(grid_mm=h, cells=int(fill.size), iters=its,
+                 fill_frac=float(np.mean(fill[~(cond | shield)])), coex=coex, geom="twinax")
+    _XSEC_CACHE[key] = res_d
+    return res_d
+
+
+def _modal(Ce, Co, Ce0, Co0):
+    """Modal Z, Dk, k_L, k_C and inhomogeneity h from the four capacitances."""
     eps_e, eps_o = Ce / Ce0, Co / Co0
     ze = 1.0 / (C0 * math.sqrt(Ce * Ce0))
     zo = 1.0 / (C0 * math.sqrt(Co * Co0))
@@ -281,10 +298,158 @@ def xsec_solve(d, t, s, er, g=0.0, res=1.0, coex=False):
     eps_s = eps_o * (1 + k_l) / (1 + k_c)
     eps_m = k_c * eps_s / k_l if k_l > 1e-9 else eps_s
     h_inh = (eps_m - 1) / (eps_s - 1) - 1 if eps_s > 1 + 1e-9 else 0.0
-    res_d = dict(ze=ze, zo=zo, zdiff=2 * zo, zcm=ze / 2, eps_e=eps_e, eps_o=eps_o, k_l=k_l, k_c=k_c,
-                 inhom=h_inh, d_eo_ps_m=(math.sqrt(eps_e) - math.sqrt(eps_o)) / C0 * 1e12,
-                 grid_mm=h, cells=int(fill.size), iters=its,
-                 fill_frac=float(np.mean(fill[~(cond | shield)])), coex=coex)
+    return dict(ze=ze, zo=zo, zdiff=2 * zo, zcm=ze / 2, eps_e=eps_e, eps_o=eps_o, k_l=k_l, k_c=k_c,
+                inhom=h_inh, d_eo_ps_m=(math.sqrt(eps_e) - math.sqrt(eps_o)) / C0 * 1e12)
+
+
+# ----------------------------------------------------------------------------
+# microstrip cross-section: edge-coupled pair over a ground plane
+# ----------------------------------------------------------------------------
+# Geometry (mm): traces of width w and thickness t on a laminate of height H
+# and Dk er, edge gap s, air above.  Optional planar cover (solder mask or
+# embedding) of Dk em fills the gap and covers the trace tops by c.  Half
+# domain x >= 0 (x = 0 Neumann for even, Dirichlet for odd), ground plane at
+# y = 0, closed far walls 60 H + 12 w + 6 s away (graded grid, cheap).  The rectilinear grid is
+# graded so every trace edge and layer boundary lies on a grid line; each
+# cell holds one material, so the interfaces are exact.  Conductor loss uses
+# the vacuum surface charge, which is proportional to the surface current of
+# the TEM mode: R = Rs * sum_metal (sigma/Q)^2 dl, traces plus ground.
+MS_KEYS = ("ms_w_mm", "ms_t_mm", "ms_s_mm", "ms_h_mm", "ms_er", "ms_mask_mm", "ms_mask_er", "xs_res")
+
+
+def _grade(breaks, fine, hf, hm, g=1.2):
+    """Node coordinates through the breakpoints; small cells next to 'fine' points."""
+    nodes = [breaks[0]]
+    for a, b, fa, fb in zip(breaks[:-1], breaks[1:], fine[:-1], fine[1:]):
+        Lg = b - a
+        if Lg <= 0:
+            continue
+        hl, hr = (hf if fa else hm), (hf if fb else hm)
+        left, right, tot = [], [], 0.0
+        while tot < Lg - 1e-12:
+            if hl <= hr:
+                left.append(hl); tot += hl; hl = min(hl * g, hm)
+            else:
+                right.append(hr); tot += hr; hr = min(hr * g, hm)
+        sz = np.array(left + right[::-1]) * (Lg / tot)
+        nodes.extend((a + np.cumsum(sz)).tolist())
+    nodes[-1] = breaks[-1]
+    return np.array(nodes)
+
+
+def _ms_solve(xn, yn, epsc, cond, odd, tol=1e-7, maxit=20000):
+    """Finite volume on a rectilinear grid; returns W, phi and metal face fluxes."""
+    dx, dy = np.diff(xn), np.diff(yn)
+    ny, nx = epsc.shape
+    DX, DY = np.meshgrid(dx, dy)
+    rx = DX / (2 * epsc)                     # half-cell resistance along x
+    ry = DY / (2 * epsc)
+    ex = DY[:, :-1] / (rx[:, :-1] + rx[:, 1:])
+    ey = DX[:-1, :] / (ry[:-1, :] + ry[1:, :])
+    fa, fb = cond[:, :-1], cond[:, 1:]
+    ex = np.where(fa & ~fb, DY[:, 1:] / rx[:, 1:], np.where(fb & ~fa, DY[:, :-1] / rx[:, :-1], ex))
+    ex = np.where(fa & fb, 0.0, ex)
+    fa, fb = cond[:-1, :], cond[1:, :]
+    ey = np.where(fa & ~fb, DX[1:, :] / ry[1:, :], np.where(fb & ~fa, DX[:-1, :] / ry[:-1, :], ey))
+    ey = np.where(fa & fb, 0.0, ey)
+    wl = DY[:, 0] / rx[:, 0] if odd else np.zeros(ny)     # x = 0: symmetry plane
+    wr = DY[:, -1] / rx[:, -1]                               # far side wall (0 V)
+    wb = DX[0, :] / ry[0, :]                                 # ground plane (0 V)
+    wt = DX[-1, :] / ry[-1, :]                               # far top wall (0 V)
+    free = ~cond
+    diag = np.zeros_like(epsc)
+    diag[:, :-1] += ex; diag[:, 1:] += ex
+    diag[:-1, :] += ey; diag[1:, :] += ey
+    diag[:, 0] += wl; diag[:, -1] += wr; diag[0, :] += wb; diag[-1, :] += wt
+    val = np.where(cond, 1.0, 0.0)
+
+    def apply(u):
+        r = diag * u
+        r[:, :-1] -= ex * u[:, 1:]; r[:, 1:] -= ex * u[:, :-1]
+        r[:-1, :] -= ey * u[1:, :]; r[1:, :] -= ey * u[:-1, :]
+        return r
+
+    b = -apply(val); b[cond] = 0.0
+    x = np.zeros_like(epsc); r = b.copy()
+    Minv = np.where(free, 1.0 / np.maximum(diag, 1e-30), 0.0)
+    z = Minv * r; p_ = z.copy(); rz = float(np.sum(r * z))
+    bn = math.sqrt(float(np.sum(b * b))) or 1.0
+    for it in range(maxit):
+        Ap = apply(p_); Ap[cond] = 0.0
+        a = rz / float(np.sum(p_ * Ap))
+        x += a * p_; r -= a * Ap
+        if math.sqrt(float(np.sum(r * r))) < tol * bn:
+            break
+        z = Minv * r; rz2 = float(np.sum(r * z)); p_ = z + (rz2 / rz) * p_; rz = rz2
+    phi = np.where(cond, val, x)
+    W = float(np.sum(ex * np.diff(phi, axis=1) ** 2) + np.sum(ey * np.diff(phi, axis=0) ** 2)
+              + np.sum(wl * phi[:, 0] ** 2) + np.sum(wr * phi[:, -1] ** 2)
+              + np.sum(wb * phi[0, :] ** 2) + np.sum(wt * phi[-1, :] ** 2))
+    # flux (eps0 units) through metal faces, with face length, for the loss integral
+    fx = ex * np.diff(phi, axis=1)          # positive = flux toward +x
+    fy = ey * np.diff(phi, axis=0)
+    cx_l, cx_r = cond[:, :-1] & ~cond[:, 1:], ~cond[:, :-1] & cond[:, 1:]
+    cy_l, cy_r = cond[:-1, :] & ~cond[1:, :], ~cond[:-1, :] & cond[1:, :]
+    tr_f = np.concatenate([fx[cx_l], -fx[cx_r], fy[cy_l], -fy[cy_r]])
+    tr_l = np.concatenate([DY[:, :-1][cx_l], DY[:, :-1][cx_r], DX[:-1, :][cy_l], DX[:-1, :][cy_r]])
+    gnd_f = np.concatenate([wb * phi[0, :], wr * phi[:, -1], wt * phi[-1, :]])
+    gnd_l = np.concatenate([DX[0, :], DY[:, -1], DX[-1, :]])
+    return W, it + 1, phi, (tr_f, tr_l, gnd_f, gnd_l)
+
+
+def ms_solve(w, t, s, H, er, c=0.0, em=3.8, res=1.0):
+    """Modal parameters of an edge-coupled microstrip pair.  Lengths in mm."""
+    key = ("ms",) + tuple(round(v, 6) for v in (w, t, s, H, er, c, em, res))
+    if key in _XSEC_CACHE:
+        return _XSEC_CACHE[key]
+    s = max(s, 0.01)
+    hf = min(t, w, s, H) / (4.0 * res)
+    hm = max(H, w, s / 4) * 1.5
+    margin = 60 * H + 12 * w + 6 * s      # open-region walls: < ~1% effect on k_L at s = 15 h
+    xb = [0.0, s / 2, s / 2 + w, s / 2 + w + margin]
+    xn = _grade(xb, [False, True, True, False], hf, hm)
+    top = H + t + c
+    yb = [0.0, H, H + t] + ([top] if c > 1e-9 else []) + [top + margin]
+    yfine = [True, True, True] + ([True] if c > 1e-9 else []) + [False]
+    yn = _grade(yb, yfine, hf, hm)
+    xc, yc = 0.5 * (xn[1:] + xn[:-1]), 0.5 * (yn[1:] + yn[:-1])
+    Xc, Yc = np.meshgrid(xc, yc)
+    cond = (Xc > s / 2) & (Xc < s / 2 + w) & (Yc > H) & (Yc < H + t)
+    eps_d = np.where(Yc < H, er, np.where((Yc < top) & (c > 1e-9), em, 1.0))
+    eps_a = np.ones_like(eps_d)
+    out, its = {}, 0
+    for name, odd in (("e", False), ("o", True)):
+        Wd, n1, _, _ = _ms_solve(xn, yn, eps_d, cond, odd)
+        Wa, n2, phi_a, fl = _ms_solve(xn, yn, eps_a, cond, odd)
+        its += n1 + n2
+        out["C" + name] = EPS0 * Wd          # half domain holds one conductor
+        out["C0" + name] = EPS0 * Wa
+        if odd:
+            tr_f, tr_l, gnd_f, gnd_l = fl
+            Q = float(np.sum(tr_f))
+            # per-conductor loss integral, in 1/m (lengths in mm -> m)
+            integ = (np.sum(tr_f ** 2 / tr_l) + np.sum(gnd_f ** 2 / gnd_l)) / (Q * Q) / 1e-3
+            out["rint_trace"] = float(np.sum(tr_f ** 2 / tr_l) / (Q * Q) / 1e-3)
+            out["rint"] = float(integ)
+    res_d = _modal(out["Ce"], out["Co"], out["C0e"], out["C0o"])
+    # Wheeler incremental-inductance rule, odd mode: every metal wall recedes by n
+    # (traces shrink, gap widens, ground drops), R/Rs = (dL/dn)/mu0.  This is
+    # grid-stable to ~1%; the surface-charge sum converges slowly at the corners.
+    n = 0.02 * min(t, w)
+    L0 = 1.0 / (C0 * C0 * out["C0o"])
+    xs2 = _grade([0.0, s / 2 + n, s / 2 + w - n, s / 2 + w + margin], [False, True, True, False], hf, hm)
+    yb2 = [0.0, H + 2 * n, H + t]          # ground dropped by n: trace now spans H+2n .. H+t
+    yn2 = _grade(yb2 + [top + margin], [True, True, True, False], hf, hm) if c <= 1e-9 else \
+        _grade(yb2 + [top + n, top + margin], [True, True, True, True, False], hf, hm)
+    xc2, yc2 = 0.5 * (xs2[1:] + xs2[:-1]), 0.5 * (yn2[1:] + yn2[:-1])
+    X2, Y2 = np.meshgrid(xc2, yc2)
+    cond2 = (X2 > s / 2 + n) & (X2 < s / 2 + w - n) & (Y2 > H + 2 * n) & (Y2 < H + t)
+    W2, n3, _, _ = _ms_solve(xs2, yn2, np.ones_like(X2), cond2, True)
+    L1 = 1.0 / (C0 * C0 * EPS0 * W2)
+    rint = (L1 - L0) / (n * 1e-3) / (4e-7 * math.pi)
+    res_d.update(grid_mm=hf, cells=int(eps_d.size), iters=its + n3, coex=False, geom="microstrip",
+                 rint=float(rint), rint_charge=out["rint"],
+                 fill_o=(er / res_d["eps_o"]) * (res_d["eps_o"] - 1) / (er - 1) if er > 1 else 0.0)
     _XSEC_CACHE[key] = res_d
     return res_d
 
@@ -479,7 +644,16 @@ def simulate(params=None):
         p.update({k: float(v) for k, v in params.items() if k in DEFAULTS})
     p["n_freq"] = int(p["n_freq"])
     xs = None
-    if p["xsec"] > 0.5:
+    rs1g = math.sqrt(math.pi * 1e9 * 4e-7 * math.pi * 1.72e-8)   # copper surface resistance @ 1 GHz
+    if p["xsec"] > 0.5 and p["xs_geom"] > 0.5:
+        xs = ms_solve(p["ms_w_mm"], p["ms_t_mm"], p["ms_s_mm"], p["ms_h_mm"], p["ms_er"],
+                      p["ms_mask_mm"], p["ms_mask_er"], p["xs_res"])
+        p["k_geo"], p["inhom"], p["eps_mean"], p["z_odd"] = xs["k_l"], xs["inhom"], xs["eps_o"], xs["zo"]
+        r1g = rs1g * xs["rint"]                      # smooth copper, traces + ground plane
+        p["loss_db_m_1g"] = 8.685889638 * r1g / (2.0 * xs["zo"])
+        p["tan_d"] = p["ms_tand"] * xs["fill_o"]    # laminate tan(delta) x odd-mode filling factor
+        xs = dict(xs, r_1g_ohm_m=r1g, loss_db_m_1g=p["loss_db_m_1g"], tan_eff=p["tan_d"])
+    elif p["xsec"] > 0.5:
         xs = xsec_solve(p["xs_d_mm"], p["xs_t_mm"], p["xs_s_mm"], p["xs_er"], p["xs_gap_mm"], p["xs_res"],
                          p["xs_coex"] > 0.5)
         p["k_geo"], p["inhom"], p["eps_mean"], p["z_odd"] = xs["k_l"], xs["inhom"], xs["eps_o"], xs["zo"]
@@ -542,6 +716,7 @@ def simulate(params=None):
     S21, S23, S41, S43 = S[:, iR_P, iL_P], S[:, iR_P, iL_N], S[:, iR_N, iL_P], S[:, iR_N, iL_N]
     S12, S14, S32, S34 = S[:, iL_P, iR_P], S[:, iL_P, iR_N], S[:, iL_N, iR_P], S[:, iL_N, iR_N]
     S11 = S[:, iL_P, iL_P]
+    S31 = S[:, iL_N, iL_P]          # near-end coupling P -> N (NEXT)
     recip_err = float(np.max(np.abs(S - np.swapaxes(S, 1, 2))))
 
     sdd21 = 0.5 * (S21 - S23 - S41 + S43)
@@ -637,6 +812,33 @@ def simulate(params=None):
         i = idx[0]
         return float(t_win[i - 1] + (lvl - yn[i - 1]) * (t_win[i] - t_win[i - 1]) / (yn[i] - yn[i - 1] + 1e-15))
 
+    # ---- coupling in the time domain: unit step on P (port 1), others matched --
+    # NEXT starts at t = 0: pre-delay every response by t0 so the smoothed edge
+    # does not wrap around the FFT period, then plot against t - t0
+    t0 = 60e-12 + 4 * p["rise_ps"] * 1e-12
+    sh = np.exp(-1j * w * t0)
+    nx_st, fx_st, th_st = step(S31 * sh, 0.0), step(S41 * sh, 0.0), step(S21 * sh, 1.0)
+    t_end = min(2.4 * tau_ref + 0.3e-9, 0.92 * t[-1] - t0)
+    cw = (t >= t0 - 50e-12) & (t <= t0 + t_end)
+    idx = np.nonzero(cw)[0]
+    nb = 1400
+    if len(idx) > 2 * nb:
+        # keep the extreme sample of each bin so narrow FEXT pulses survive decimation
+        edges_c = np.linspace(0, len(idx), nb + 1).astype(int)
+        def dec(y):
+            out = []
+            for a, b in zip(edges_c[:-1], edges_c[1:]):
+                seg = y[idx[a:b]]
+                out.append(seg[int(np.argmax(np.abs(seg)))])
+            return np.array(out)
+        tc = t[idx[edges_c[:-1]]] - t0
+        nx_c, fx_c, th_c = dec(nx_st), dec(fx_st), th_st[idx[edges_c[:-1]]]
+    else:
+        tc, nx_c, fx_c, th_c = t[cw] - t0, nx_st[cw], fx_st[cw], th_st[cw]
+    pk = lambda y: float(y[int(np.argmax(np.abs(y)))])
+    next_pk = pk(nx_st[(t >= t0) & (t <= t0 + 2.0 * tau_ref)])
+    fext_pk = pk(fx_st[cw])
+
     edge = {}
     for lvl in (0.2, 0.5, 0.8):
         a, b = cross(st_p, lvl), cross(st_n, lvl)
@@ -670,6 +872,8 @@ def simulate(params=None):
         "z_m": r4(z_plot, 6), "skew_z_ps": r4(s_plot * 1e12, 5),
         "zoom_z_mm": r4(z[:nz] * 1000), "zoom_skew_fs": r4(skew_z[:nz] * 1e15),
         "zoom_eps_p": r4(ep[:nz], 6), "zoom_eps_n": r4(en[:nz], 6),
+        "s31": r4(np.maximum(db(S31), -120), 3), "s11": r4(np.maximum(db(S11), -120), 3),
+        "tc_ns": r4(tc * 1e9, 4), "next_t": r4(nx_c * 100, 4), "fext_t": r4(fx_c * 100, 4), "thru_t": r4(th_c * 100, 3),
         "t_ps": r4(t_win, 3), "step_p": r4(st_p[win], 5), "step_n": r4(st_n[win], 5), "step_d": r4(st_d[win], 5),
         "summary": {
             "f_bragg_ghz": f_bragg / 1e9,
@@ -690,6 +894,10 @@ def simulate(params=None):
             "worst_excess_db": float(excess[iw]),
             "worst_excess_ghz": float(f[iw] / 1e9),
             "mc_peak_db": float(mc.max()),
+            "next_pk_pct": next_pk * 100, "fext_pk_pct": fext_pk * 100,
+            "kb_est_pct": (cp["k"] + cp["k_c"]) / 4 * 100,
+            "fext_width_ps": abs(cp["d_eo"]) * L * 1e12,
+            "t_window_ns": t_end * 1e9,
             "se_il_min_db": float(np.min(db(S21)[band])),
             "se_il_min_ghz": float(f[band][int(np.argmin(db(S21)[band]))] / 1e9),
             "mc_peak_ghz": float(f[int(np.argmax(mc))] / 1e9),
