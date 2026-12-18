@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Twinax Periodic Skew Simulator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="panel" aria-label="Simulation controls">
+    <header class="brand">
+      <svg viewBox="0 0 40 24" width="40" height="24" aria-hidden="true">
+        <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="28" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="12" cy="12" r="2.6" fill="var(--c-p)"/>
+        <circle cx="28" cy="12" r="2.6" fill="var(--c-n)"/>
+      </svg>
+      <div>
+        <h1>Twinax Skew Lab</h1>
+        <p class="sub">Periodic structure → phase, skew, suck-outs · DC–50 GHz</p>
+      </div>
+    </header>
+
+    <div class="engine" id="engine"><span class="dot"></span><span id="engineText">Starting Python engine…</span></div>
+
+    <section class="group">
+      <h2>Primary</h2>
+      <div id="primary"></div>
+    </section>
+
+    <section class="group">
+      <h2>Structure &amp; materials</h2>
+      <div id="secondary"></div>
+    </section>
+
+    <section class="group">
+      <h2>Presets</h2>
+      <div class="presets" id="presets"></div>
+    </section>
+
+    <details class="model">
+      <summary>Model assumptions</summary>
+      <ul>
+        <li>Each leg is a shield-referenced 50 Ω line; Dk and Z vary as s(2πz/Λ + φ). The N-leg phase φ is 180° for eccentric extrusion or twist, where dielectric shifts from one leg to the other.</li>
+        <li>Each period is split into 16 ABCD slices and raised to the number of whole periods. The cable is split into blocks, and pitch jitter gives each block its own pitch.</li>
+        <li>Loss is causal skin effect plus tan δ. The legs are uncoupled, so SDD21 = (S21P+S21N)/2 and SCD21 = (S21P−S21N)/2.</li>
+        <li>Bragg markers: fₙ = n·c / (2Λ√ε). Skew-null marker: f = 1 / (2Δτ).</li>
+      </ul>
+    </details>
+  </aside>
+
+  <main class="main">
+    <section class="kpis" id="kpis" aria-live="polite"></section>
+
+    <section class="grid">
+      <article class="card">
+        <header><h3>Insertion loss &amp; mode conversion</h3><span class="tag">SDD21 · SCD21</span></header>
+        <div class="legend" id="lg-il"></div>
+        <div class="plot"><canvas id="c-il"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Phase deviation vs frequency</h3><span class="tag">relative to uniform cable</span></header>
+        <div class="legend" id="lg-ph"></div>
+        <div class="plot"><canvas id="c-ph"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Intra-pair skew vs frequency</h3><span class="tag">τg,P − τg,N</span></header>
+        <div class="legend" id="lg-sf"></div>
+        <div class="plot"><canvas id="c-sf"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Skew ripple along the cable</h3><span class="tag">accumulated Δτ(z)</span></header>
+        <div class="legend" id="lg-sz"></div>
+        <div class="plot"><canvas id="c-sz"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Step response at far end</h3><span class="tag">t − τ<sub>ideal</sub></span></header>
+        <div class="legend" id="lg-st"></div>
+        <div class="plot"><canvas id="c-st"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>First four periods</h3><span class="tag">local Dk and skew</span></header>
+        <div class="legend" id="lg-zm"></div>
+        <div class="plot"><canvas id="c-zm"></canvas></div>
+      </article>
+    </section>
+    <footer class="foot">
+      The same <code>twinax_sim.py</code> runs in your browser (Pyodide) or natively with <code>python serve.py</code>.
+    </footer>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
