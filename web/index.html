@@ -40,6 +40,10 @@
         <button type="button" data-m="0">Direct k_L, h</button>
       </div>
       <div id="coupling-xs">
+        <div class="seg" id="xsCon" role="tablist">
+          <button type="button" data-c="0">Individually extruded</button>
+          <button type="button" data-c="1">Co-extruded oval</button>
+        </div>
         <svg id="xsSvg" viewBox="0 0 300 150" aria-label="Twinax cross-section"></svg>
         <div id="xsSliders"></div>
         <div class="xsout" id="xsOut"></div>
@@ -62,7 +66,7 @@
       <summary>Model assumptions</summary>
       <ul>
         <li>The pair is a coupled 4-port line (P 1→2, N 3→4). L and C come from physical inputs: geometric coupling k_L = Lm/Ls (equal to the capacitive coupling in air) and dielectric inhomogeneity h, where the coupling field sees a Dk excess (1 + h) times that of each leg's own field. Zo is held at 50 Ω and ε is the odd-mode effective Dk. Ze, k_C and Δτeo are derived, so they all vanish together when k_L → 0, h → 0 or ε → 1. Each slice scales each leg's insulation Dk and Z locally, so a Dk ripple also modulates k_C and the local mode split.</li>
-        <li>Cross-section mode solves the 2D Laplace equation on one quadrant of the cross-section (finite volume, symmetry planes, about 5 µm grid), with and without dielectric, for the even and odd modes. The two round insulations sit inside a stadium-shaped foil, which leaves air in the valleys near the shield. Ze, Zo, both modal Dk, k_L and h follow from the four capacitances, so the mode split comes straight from the geometry. Conductor loss is smooth-copper skin effect with the two-wire proximity factor, ignoring shield and drain loss, so it is optimistic. Accuracy is about 1% in Z and 2% in Δτeo.</li>
+        <li>Cross-section mode solves the 2D Laplace equation on one quadrant of the cross-section (finite volume, symmetry planes, about 5 µm grid), with and without dielectric, for the even and odd modes. Individually extruded: two round insulations sit inside a stadium-shaped foil, which leaves air in the valleys near the shield. Co-extruded: one oval of dielectric surrounds both conductors, so with zero shield clearance the fill is uniform and the two modes travel at equal speed. Ze, Zo, both modal Dk, k_L and h follow from the four capacitances, so the mode split comes straight from the geometry. Conductor loss is smooth-copper skin effect with the two-wire proximity factor, ignoring shield and drain loss, so it is optimistic. Accuracy is about 1% in Z and 2% in Δτeo.</li>
         <li>Dk and Z vary as s(2πz/Λ + φ). Each period is 16 slices of the exact 4×4 matrix exponential, raised to the number of whole periods. Pitch jitter splits the cable into blocks, each with its own pitch.</li>
         <li>Phase skew follows Nozadze et al., Eqs. 2–3: t_skew,21 = [∠SSD21 − ∠SSD41]/2πf, with SSD21 = (S21 − S23)/√2 and SSD41 = (S43 − S41)/√2.</li>
         <li>De-skew (Eq. 6) solves for P-port phase corrections at both ends that zero both skews. Where FEXT exceeds through (near half-beat frequencies), Eq. 6 is ill-conditioned and can have several roots with different SILD. A Tikhonov-regularised solve picks the smallest correction, which recovers a lumped delay line to about 0.01 dB. Frequencies where competing roots disagree by more than 0.05 dB are marked. SILD = |SDD21| − |S′DD21|. FOM SILD (Eq. 8) is the RMS weighted by the IEEE 802.3 Wi over 0–50 GHz, with f_b = 106.25 GBd, f_t = 0.2365·f_b and f_r = 0.75·f_b (assumed values).</li>

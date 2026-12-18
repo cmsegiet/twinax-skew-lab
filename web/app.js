@@ -17,15 +17,16 @@
     { key: "xs_d_mm", label: "Conductor diameter", min: 0.15, max: 0.65, step: 0.005, val: 0.405, unit: "mm", fmt: 3,
       extra: (v) => ` · ${AWG(v)} AWG` },
     { key: "xs_t_mm", label: "Insulation thickness", min: 0.1, max: 0.8, step: 0.005, val: 0.39, unit: "mm", fmt: 3,
-      hint: "Radial wall of each conductor's insulation" },
+      hint: "Radial wall of each conductor's insulation (co-extruded: conductor to the oval's outer surface)" },
     { key: "xs_s_mm", label: "Centre spacing", min: 0.3, max: 2.5, step: 0.005, val: 1.185, unit: "mm", fmt: 3,
       extra: () => { const g = state.xs_s_mm - (state.xs_d_mm + 2 * state.xs_t_mm);
+        if (state.xs_coex === 1) return ` · web ${(state.xs_s_mm - state.xs_d_mm).toFixed(3)}`;
         return Math.abs(g) < 0.0025 ? " · touching" : g < 0 ? ` · merged ${(-g).toFixed(3)}` : ` · air gap ${g.toFixed(3)}`; },
-      hint: "Conductor centre to centre. d + 2t means the insulations touch; less merges them into a web, more leaves an air gap." },
+      hint: "Conductor centre to centre. Individually extruded: d + 2t means the insulations touch; less merges them into a web, more leaves an air gap. Co-extruded: the dielectric between conductors is always solid." },
     { key: "xs_er", label: "Insulation Dk", min: 1.3, max: 2.3, step: 0.01, val: 1.9, unit: "", fmt: 2,
       hint: "Bulk Dk of the insulation: about 1.5–1.9 for foamed PE, 2.1 for FEP, 2.25 for solid PE" },
     { key: "xs_gap_mm", label: "Shield clearance", min: 0, max: 0.1, step: 0.005, val: 0.01, unit: "mm", fmt: 3,
-      hint: "Air between the insulation and the foil all round" },
+      hint: "Air between the insulation and the foil all round. For a co-extruded oval, any clearance reintroduces a mode split." },
   ];
   const DIRECT = [
     { key: "k_geo", label: "Geometric coupling k_L", min: 0, max: 0.3, step: 0.005, val: 0.16, unit: "", fmt: 3,
@@ -59,6 +60,7 @@
   const ALL = [...PRIMARY, ...XSEC, ...DIRECT, ...COUPLING, ...SECONDARY];
   const state = Object.fromEntries(ALL.map((c) => [c.key, c.val]));
   state.xsec = 1;
+  state.xs_coex = 0;
   let lastParams = null, lastXs = null;
   const DERIVED = { eps_mean: "Mean effective Dk", loss_db_m_1g: "Conductor loss @1 GHz" };
 
@@ -103,10 +105,12 @@
   function refreshVals() { for (const c of ALL) if (document.getElementById("v-" + c.key)) showVal(c); }
   function setAll(vals) {
     setMode(vals.xsec ?? 0, false);
+    setCon(vals.xs_coex ?? 0, false);
     for (const c of ALL) {
       state[c.key] = vals[c.key] ?? c.val;
       document.getElementById("s-" + c.key).value = state[c.key];
     }
+    drawXs();
     refreshVals();
     schedule(0);
   }
@@ -121,6 +125,13 @@
     if (run) { refreshVals(); schedule(0); }
   }
   for (const b of document.querySelectorAll("#xsMode button")) b.addEventListener("click", () => setMode(Number(b.dataset.m)));
+  function setCon(c, run = true) {
+    state.xs_coex = c;
+    for (const b of document.querySelectorAll("#xsCon button")) b.classList.toggle("on", Number(b.dataset.c) === c);
+    drawXs();
+    if (run) { refreshVals(); schedule(0); }
+  }
+  for (const b of document.querySelectorAll("#xsCon button")) b.addEventListener("click", () => setCon(Number(b.dataset.c)));
 
   function drawXs() {
     const d = state.xs_d_mm, t = state.xs_t_mm, g = state.xs_gap_mm, s = Math.max(state.xs_s_mm, 1.02 * d);
@@ -132,13 +143,15 @@
     const ins = getComputedStyle(document.documentElement).getPropertyValue("--c-n").trim();
     document.getElementById("xsSvg").innerHTML = `
       <path d="${stadium}" fill="#0d1013" stroke="#c9ced3" stroke-width="2"/>
-      <circle cx="${X(-a)}" cy="${cy}" r="${r(R)}" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>
-      <circle cx="${X(a)}" cy="${cy}" r="${r(R)}" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>
+      ${state.xs_coex === 1
+        ? `<path d="M ${X(-a)} ${cy - r(R)} L ${X(a)} ${cy - r(R)} A ${r(R)} ${r(R)} 0 0 1 ${X(a)} ${cy + r(R)} L ${X(-a)} ${cy + r(R)} A ${r(R)} ${r(R)} 0 0 1 ${X(-a)} ${cy - r(R)} Z" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>`
+        : `<circle cx="${X(-a)}" cy="${cy}" r="${r(R)}" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>
+      <circle cx="${X(a)}" cy="${cy}" r="${r(R)}" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>`}
       <circle cx="${X(-a)}" cy="${cy}" r="${r(d / 2)}" fill="#d08a4a"/>
       <circle cx="${X(a)}" cy="${cy}" r="${r(d / 2)}" fill="#d08a4a"/>
       <text x="${X(-a)}" y="${cy + 4}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" fill="#0d1013">P</text>
       <text x="${X(a)}" y="${cy + 4}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" fill="#0d1013">N</text>
-      <text x="${cx}" y="${cy - r(Rs) + 12}" text-anchor="middle" font-size="10" font-family="JetBrains Mono, monospace" fill="#8a96a1">air</text>`;
+      ${state.xs_coex === 1 && g < 0.002 ? "" : `<text x="${cx}" y="${cy - r(Rs) + 12}" text-anchor="middle" font-size="10" font-family="JetBrains Mono, monospace" fill="#8a96a1">air</text>`}`;
   }
   function renderXs(xs) {
     const o = document.getElementById("xsOut");
@@ -158,6 +171,7 @@
   buildControls(document.getElementById("coupling"), COUPLING, false);
   buildControls(document.getElementById("secondary"), SECONDARY, false);
   setMode(1, false);
+  setCon(0, false);
   refreshVals();
 
   const PRESETS = [
@@ -171,7 +185,8 @@
     { name: "Long pitch + harmonics", v: { pitch_mm: 18, harm_pct: 70, dk_amp_pct: 2, z_amp_pct: -0.5 } },
     { name: "In-phase variation", v: { leg_phase_deg: 0 } },
     { name: "Short pitch (2 mm)", v: { pitch_mm: 2, dk_amp_pct: 3 } },
-    { name: "Cross-section: 30 AWG, merged web", v: { xsec: 1, xs_d_mm: 0.255, xs_t_mm: 0.26, xs_s_mm: 0.7 } },
+    { name: "Samtec-like 30 AWG co-extruded, 1 m", v: { xsec: 1, xs_coex: 1, xs_d_mm: 0.255, xs_t_mm: 0.232, xs_s_mm: 0.719, xs_er: 1.7, xs_gap_mm: 0, length_m: 1.0, dk_amp_pct: 0.5 } },
+    { name: "Same 30 AWG, individually extruded", v: { xsec: 1, xs_coex: 0, xs_d_mm: 0.255, xs_t_mm: 0.232, xs_s_mm: 0.719, xs_er: 1.7, xs_gap_mm: 0, length_m: 1.0, dk_amp_pct: 0.5 } },
   ];
   const ph = document.getElementById("presets");
   for (const p of PRESETS) {

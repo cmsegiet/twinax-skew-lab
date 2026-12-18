@@ -86,6 +86,7 @@ DEFAULTS = {
     "xs_s_mm": 1.185,         # centre-to-centre spacing (2R = touching)
     "xs_er": 1.9,             # insulation Dk (foamed PE)
     "xs_gap_mm": 0.01,        # air clearance between insulation and foil
+    "xs_coex": 0.0,           # 1: co-extruded oval dielectric instead of two round insulations
     "xs_res": 3.0,            # field-solver resolution factor
     "f_max_ghz": 50.0,
     "n_freq": 2000,
@@ -142,11 +143,11 @@ def _gamma_odd(f, p):
 #   Z_m = 1/(c sqrt(C_m C0_m)),  eps_m = C_m / C0_m,  k_L = (Co0 - Ce0)/(Co0 + Ce0).
 
 EPS0 = 8.8541878128e-12
-XSEC_KEYS = ("xs_d_mm", "xs_t_mm", "xs_s_mm", "xs_er", "xs_gap_mm", "xs_res")
+XSEC_KEYS = ("xs_d_mm", "xs_t_mm", "xs_s_mm", "xs_er", "xs_gap_mm", "xs_res", "xs_coex")
 _XSEC_CACHE = {}
 
 
-def _xs_masks(d, t, s, g, h, ss=4):
+def _xs_masks(d, t, s, g, h, ss=4, coex=False):
     """Quadrant grid: returns eps fraction (dielectric), conductor and shield masks."""
     R = d / 2 + t
     X, Y = s / 2 + R + g, R + g
@@ -160,13 +161,19 @@ def _xs_masks(d, t, s, g, h, ss=4):
         return dx * dx + y * y <= (R + g) ** 2
 
     def in_insul(x, y):
+        if coex:   # co-extruded: one oval (stadium) of dielectric around both conductors
+            dx = np.maximum(np.abs(x) - cx, 0.0)
+            return dx * dx + y * y <= R * R
         return ((x - cx) ** 2 + y ** 2 <= R * R) | ((x + cx) ** 2 + y ** 2 <= R * R)
 
     # supersampled dielectric fill fraction
     o = (np.arange(ss) + 0.5) / ss - 0.5
     fx = (xc[None, :, None, None] + o[None, None, None, :] * h)
     fy = (yc[:, None, None, None] + o[None, None, :, None] * h)
-    fill = in_insul(fx, fy).mean(axis=(2, 3))
+    # fill fraction of the part of each cell that lies inside the shield, so a
+    # dielectric that meets the foil (g = 0) leaves no staircase air layer
+    ins_sh = inside_shield(fx, fy)
+    fill = (in_insul(fx, fy) & ins_sh).mean(axis=(2, 3)) / np.maximum(ins_sh.mean(axis=(2, 3)), 1e-9)
     Xc, Yc = np.meshgrid(xc, yc)
     cond = (Xc - cx) ** 2 + Yc ** 2 <= (d / 2) ** 2
     shield = ~inside_shield(Xc, Yc)
@@ -235,16 +242,23 @@ def _xs_solve(epsc, cond, shield, odd, tol=1e-6, maxit=8000):
     return W, it + 1, phi
 
 
-def xsec_solve(d, t, s, er, g=0.0, res=1.0):
-    """Modal parameters of the cross-section.  Lengths in mm."""
-    key = (round(d, 5), round(t, 5), round(s, 5), round(er, 5), round(g, 5), round(res, 3))
+def xsec_solve(d, t, s, er, g=0.0, res=1.0, coex=False):
+    """Modal parameters of the cross-section.  Lengths in mm.
+
+    coex=False: individually extruded round insulations (air in the valleys
+    under the foil).  coex=True: co-extruded oval, the dielectric is a
+    stadium of radius R = d/2 + t about both conductor centres, so with
+    g = 0 it fills the shield completely (homogeneous, equal mode speeds).
+    """
+    coex = bool(coex)
+    key = (round(d, 5), round(t, 5), round(s, 5), round(er, 5), round(g, 5), round(res, 3), coex)
     if key in _XSEC_CACHE:
         return _XSEC_CACHE[key]
     s = max(s, d * 1.02)
     R = d / 2 + t
     h = min(d / 2, t) / (12.0 * res)              # >= 12 cells across the radius and the wall
     h = max(h, (s / 2 + R + g) / 240.0)           # cap the grid (about 240 x 120 cells)
-    fill, cond, shield = _xs_masks(d, t, s, g, h)
+    fill, cond, shield = _xs_masks(d, t, s, g, h, coex=coex)
     eps_d = 1.0 + (er - 1.0) * fill
     eps_a = np.ones_like(fill)
     out = {}
@@ -270,7 +284,7 @@ def xsec_solve(d, t, s, er, g=0.0, res=1.0):
     res_d = dict(ze=ze, zo=zo, zdiff=2 * zo, zcm=ze / 2, eps_e=eps_e, eps_o=eps_o, k_l=k_l, k_c=k_c,
                  inhom=h_inh, d_eo_ps_m=(math.sqrt(eps_e) - math.sqrt(eps_o)) / C0 * 1e12,
                  grid_mm=h, cells=int(fill.size), iters=its,
-                 fill_frac=float(np.mean(fill[~(cond | shield)])))
+                 fill_frac=float(np.mean(fill[~(cond | shield)])), coex=coex)
     _XSEC_CACHE[key] = res_d
     return res_d
 
@@ -466,7 +480,8 @@ def simulate(params=None):
     p["n_freq"] = int(p["n_freq"])
     xs = None
     if p["xsec"] > 0.5:
-        xs = xsec_solve(p["xs_d_mm"], p["xs_t_mm"], p["xs_s_mm"], p["xs_er"], p["xs_gap_mm"], p["xs_res"])
+        xs = xsec_solve(p["xs_d_mm"], p["xs_t_mm"], p["xs_s_mm"], p["xs_er"], p["xs_gap_mm"], p["xs_res"],
+                         p["xs_coex"] > 0.5)
         p["k_geo"], p["inhom"], p["eps_mean"], p["z_odd"] = xs["k_l"], xs["inhom"], xs["eps_o"], xs["zo"]
         # smooth-copper skin loss, odd mode; two-wire proximity factor, no shield/drain loss
         d_m, s_m = p["xs_d_mm"] * 1e-3, max(p["xs_s_mm"], 1.02 * p["xs_d_mm"]) * 1e-3
