@@ -1,36 +1,40 @@
 """
-twinax_sim.py — Periodic-structure skew simulator for a twinax differential pair.
+twinax_sim.py: coupled-line skew simulator for a twinax differential pair.
 
 Model summary
 -------------
-Each leg (P, N) of the pair is treated as a single-ended, shield-referenced
-transmission line whose local permittivity and characteristic impedance vary
-periodically along the cable axis z:
+The pair is a 2-conductor + shield multiconductor transmission line (MTL)
+described by 2x2 per-unit-length L and C matrices.  The nominal (symmetric)
+line is set by its modal parameters:
+
+    Z_odd  = z0 (50 ohm -> 100 ohm differential),  tau_odd = sqrt(eps_mean)/c
+    Z_even = ze,                                    tau_even = tau_odd + d_eo
+
+so the even and odd modes can travel at different velocities, as they do in
+dual-extruded twinax (even mode faster, d_eo < 0).  This mode-velocity split
+is what makes the energy launched on one leg beat between P and N along the
+cable, and it produces the frequency-periodic intra-pair skew seen in
+measured twinax (Nozadze et al., arXiv:2511.01787, Figs. 4b and 6).
+
+Asymmetry and periodic structure are applied leg by leg:
 
     eps_x(z) = eps_mean * (1 + dk_amp * s(2*pi*z/pitch + phi_x)) * (1 +/- dk_imb/2)
-    Z_x(z)   = Z0 * sqrt(eps_mean / eps_x(z)) * (1 + z_amp * s(2*pi*z/pitch + phi_x))
+    C(z) = D G^-1 C0 G^-1 D,  L(z) = G L0 G
+    D = diag(sqrt(eps_P/eps_mean), sqrt(eps_N/eps_mean))
+    G = diag(sqrt(1 + z_amp*s_P), sqrt(1 + z_amp*s_N))      (geometric Z ripple)
 
-    s(theta) = sin(theta) + h2*sin(2*theta) + h3*sin(3*theta)   (normalised)
+Each period is cut into SEG_PER_PERIOD slices.  Each slice's 4x4 chain matrix
+is exp(-A*l), where A = [[0, Z'], [Y', 0]] is written in normalised
+(V/sqrt(z0), I*sqrt(z0)) units and evaluated by scaling-and-squaring Taylor.
+The period matrix is then raised to the number of periods per block.  Loss is
+causal skin effect, R(f)(1+j), on each conductor, plus tan(delta).
 
-phi_P = 0, phi_N = leg_phase.  leg_phase = 180 deg models a twist / eccentric
-extrusion that moves dielectric from one leg to the other; 0 deg is a common
-(in-phase) variation that produces reflections but no skew ripple.
+An optional single-ended matched delay on the P leg can be placed in front of
+the cable (port-1 side).  This reproduces the paper's Fig. 5 experiment.
 
-Pitch irregularity is modelled block-wise: the cable is split into M blocks and
-each block gets its own pitch, pitch_k = pitch * (1 + jitter * r_k), with r_k a
-zero-mean, unit-RMS random sequence (fixed seed, so the result is repeatable).
-
-Each leg is a cascade of ABCD matrices: one period is sliced into SEG_PER_PERIOD
-uniform segments, the period matrix is raised to the number of whole periods in
-the block by repeated squaring, then blocks and the fractional end-segment are
-cascaded.  Loss is causal skin effect, alpha_c*sqrt(f/1GHz)*(1+j), plus
-dielectric loss from tan(delta).  Legs are assumed uncoupled, so
-
-    SDD21 = (S21_P + S21_N) / 2      SCD21 = (S21_P - S21_N) / 2
-
-Coupling between the legs (which slightly separates even/odd mode velocities)
-is not modelled; this is the usual first-order approximation for intra-pair
-skew and mode-conversion studies.
+Outputs include the paper's frequency-domain phase skew in both directions
+(Eqs. 2-3), the de-skewed differential IL and the SILD / FOM_SILD metrics
+(Eqs. 4-8).
 """
 
 from __future__ import annotations
@@ -40,333 +44,449 @@ import math
 
 import numpy as np
 
-C0 = 299_792_458.0  # m/s
+C0 = 299_792_458.0
 SEG_PER_PERIOD = 16
-N_BLOCKS_MAX = 24
+N_BLOCKS_MAX = 10
 
 DEFAULTS = {
-    "pitch_mm": 6.0,        # period of the structural variation
-    "dk_amp_pct": 1.5,      # peak Dk variation, % of mean
-    "length_m": 2.0,        # cable length
-    "eps_mean": 1.65,       # mean effective Dk (foamed PE / FEP blend)
-    "z_amp_pct": 0.5,       # geometric impedance ripple (wall / diameter), %
-    "leg_phase_deg": 180.0, # phase of N-leg variation relative to P-leg
-    "jitter_pct": 0.0,      # pitch irregularity, RMS % of pitch
-    "harm_pct": 0.0,        # 2nd + 3rd harmonic content of the profile, %
-    "dk_imb_pct": 0.0,      # static Dk imbalance between legs, %
-    "loss_db_m_1g": 0.55,   # conductor loss per leg at 1 GHz, dB/m
-    "tan_d": 0.0004,        # dielectric loss tangent
-    "z0": 50.0,             # nominal single-ended impedance (100 ohm diff)
+    "pitch_mm": 6.0,
+    "dk_amp_pct": 1.5,
+    "length_m": 1.5,
+    "eps_mean": 1.65,
+    "z_amp_pct": 0.5,
+    "leg_phase_deg": 180.0,
+    "jitter_pct": 0.0,
+    "harm_pct": 0.0,
+    "dk_imb_pct": 0.1,       # static P/N Dk imbalance, % (distributed skew source)
+    "ze": 70.0,              # even-mode impedance, ohm (z0 = odd-mode)
+    "d_eo_ps_m": -35.0,      # tau_even - tau_odd, ps/m (negative: even faster)
+    "pre_skew_ps": 0.0,      # SE delay on P in front of the cable, ps
+    "loss_db_m_1g": 0.55,
+    "tan_d": 0.0004,
+    "z0": 50.0,
     "f_max_ghz": 50.0,
     "n_freq": 2000,
-    "rise_ps": 12.0,        # 10-90 rise time of the stimulus for the step plot
+    "rise_ps": 12.0,
+    "baud_gbd": 106.25,      # for FOM_SILD weighting (224G PAM4)
     "seed": 7,
 }
 
 
 # ----------------------------------------------------------------------------
-# helpers
+# structure profile
 # ----------------------------------------------------------------------------
-def _profile(theta: np.ndarray, harm: float) -> np.ndarray:
-    """Periodic shape normalised to unit peak."""
-    s = np.sin(theta) + 0.6 * harm * np.sin(2 * theta) + 0.4 * harm * np.sin(3 * theta)
-    # normalise to unit peak so dk_amp stays the true peak deviation
+def _profile(theta, harm):
     probe = np.linspace(0, 2 * np.pi, 721)
     pk = np.max(np.abs(np.sin(probe) + 0.6 * harm * np.sin(2 * probe) + 0.4 * harm * np.sin(3 * probe)))
-    return s / pk
+    return (np.sin(theta) + 0.6 * harm * np.sin(2 * theta) + 0.4 * harm * np.sin(3 * theta)) / pk
 
 
-def _leg_eps(theta: np.ndarray, p: dict, phase: float, imb_sign: float) -> np.ndarray:
-    dk = p["dk_amp_pct"] / 100.0
-    imb = p["dk_imb_pct"] / 100.0
+def _leg_eps(theta, p, phase, sign):
     s = _profile(theta + phase, p["harm_pct"] / 100.0)
-    return p["eps_mean"] * (1.0 + dk * s) * (1.0 + imb_sign * imb / 2.0)
+    return p["eps_mean"] * (1.0 + p["dk_amp_pct"] / 100.0 * s) * (1.0 + sign * p["dk_imb_pct"] / 200.0)
 
 
-def _leg_z(theta: np.ndarray, eps: np.ndarray, p: dict, phase: float) -> np.ndarray:
-    za = p["z_amp_pct"] / 100.0
+def _leg_g(theta, p, phase):
     s = _profile(theta + phase, p["harm_pct"] / 100.0)
-    return p["z0"] * np.sqrt(p["eps_mean"] / eps) * (1.0 + za * s)
+    return 1.0 + p["z_amp_pct"] / 100.0 * s
 
 
-def _gamma(f: np.ndarray, eps: float, p: dict) -> np.ndarray:
-    """Propagation constant (1/m) for a segment of permittivity eps."""
-    np_per_db = 1.0 / 8.685889638
-    beta = 2 * np.pi * f * np.sqrt(eps) / C0
-    a_c = p["loss_db_m_1g"] * np_per_db * np.sqrt(f / 1e9)  # skin effect
-    a_d = np.pi * f * np.sqrt(eps) * p["tan_d"] / C0           # dielectric
-    # causal skin effect: equal real and imaginary parts
-    return (a_c + a_d) + 1j * (beta + a_c)
+def _gamma_odd(f, p):
+    """Propagation constant of the ideal uniform odd mode (reference)."""
+    a_c = p["loss_db_m_1g"] / 8.685889638 * np.sqrt(f / 1e9)
+    a_d = np.pi * f * math.sqrt(p["eps_mean"]) * p["tan_d"] / C0
+    return (a_c + a_d) + 1j * (2 * np.pi * f * math.sqrt(p["eps_mean"]) / C0 + a_c)
 
 
-def _seg_abcd(f, eps, z, length, p):
-    g = _gamma(f, eps, p) * length
-    ch, sh = np.cosh(g), np.sinh(g)
-    return np.stack([np.stack([ch, z * sh]), np.stack([sh / z, ch])])  # (2,2,F)
+# ----------------------------------------------------------------------------
+# 4x4 chain-matrix machinery (batched over frequency: shape (F,4,4))
+# ----------------------------------------------------------------------------
+def _nominal_LC(p):
+    zo, ze = p["z0"], p["ze"]
+    t_o = math.sqrt(p["eps_mean"]) / C0
+    t_e = t_o + p["d_eo_ps_m"] * 1e-12
+    if t_e <= 0.2 * t_o:
+        t_e = 0.2 * t_o
+    lp, lm_ = ze * t_e, zo * t_o            # Ls+Lm, Ls-Lm
+    cm_, cp = t_e / ze, t_o / zo            # Cs-Cm, Cs+Cm
+    ls, lmu = 0.5 * (lp + lm_), 0.5 * (lp - lm_)
+    cs, cmu = 0.5 * (cp + cm_), 0.5 * (cp - cm_)
+    L0 = np.array([[ls, lmu], [lmu, ls]])
+    Cm = np.array([[cs, -cmu], [-cmu, cs]])
+    return L0, Cm
 
 
-def _mm(a, b):
-    """Batched 2x2 matmul over trailing frequency axis."""
-    return np.einsum("ijf,jkf->ikf", a, b)
+def _expm_batch(M):
+    """exp(M) for a stack of 4x4 matrices (scaling and squaring, Taylor-12)."""
+    nrm = np.max(np.sum(np.abs(M), axis=-1))
+    s = max(0, int(math.ceil(math.log2(max(nrm, 1e-30) / 0.4)))) if nrm > 0.4 else 0
+    A = M / (2.0 ** s)
+    eye = np.broadcast_to(np.eye(4, dtype=complex), A.shape)
+    E = eye.copy()
+    term = eye.copy()
+    for k in range(1, 13):
+        term = term @ A / k
+        E = E + term
+    for _ in range(s):
+        E = E @ E
+    return E
 
 
-def _mpow(m, n: int):
-    res = None
-    base = m
+def _seg_chain(w, Rf, L, C, length, p):
+    """Normalised chain matrix of one uniform MTL slice."""
+    z0 = p["z0"]
+    F = len(w)
+    Zp = 1j * w[:, None, None] * L[None] + (Rf * (1 + 1j))[:, None, None] * np.eye(2)[None]
+    Yp = 1j * w[:, None, None] * C[None] * (1 - 1j * p["tan_d"])
+    A = np.zeros((F, 4, 4), dtype=complex)
+    A[:, :2, 2:] = Zp / z0
+    A[:, 2:, :2] = Yp * z0
+    return _expm_batch(-A * length)
+
+
+def _mpow(m, n):
+    res, base = None, m
     while n > 0:
         if n & 1:
-            res = base if res is None else _mm(res, base)
+            res = base if res is None else base @ res
         n >>= 1
         if n:
-            base = _mm(base, base)
+            base = base @ base
     if res is None:
-        eye = np.zeros_like(m)
-        eye[0, 0] = eye[1, 1] = 1.0
-        return eye
+        return np.broadcast_to(np.eye(4, dtype=complex), m.shape).copy()
     return res
 
 
-def _s21(abcd, z0):
-    a, b, c, d = abcd[0, 0], abcd[0, 1], abcd[1, 0], abcd[1, 1]
-    den = a + b / z0 + c * z0 + d
-    return 2.0 / den, (a + b / z0 - c * z0 - d) / den  # S21, S11
+def _chain_to_S(Phi):
+    """Normalised chain [v2;i2] = Phi [v1;i1] -> 4-port S in order [L_P, L_N, R_P, R_N]."""
+    P11, P12, P21, P22 = Phi[:, :2, :2], Phi[:, :2, 2:], Phi[:, 2:, :2], Phi[:, 2:, 2:]
+    F = Phi.shape[0]
+    I2 = np.broadcast_to(np.eye(2, dtype=complex), (F, 2, 2))
+    Mx = np.zeros((F, 4, 4), dtype=complex)
+    Nx = np.zeros((F, 4, 4), dtype=complex)
+    Mx[:, :2, :2] = -(P11 - P12); Mx[:, :2, 2:] = I2
+    Mx[:, 2:, :2] = -(P21 - P22); Mx[:, 2:, 2:] = I2
+    Nx[:, :2, :2] = P11 + P12;    Nx[:, :2, 2:] = -I2
+    Nx[:, 2:, :2] = P21 + P22;    Nx[:, 2:, 2:] = I2
+    return np.linalg.solve(Mx, Nx)
 
 
-def _block_plan(p: dict):
-    """Split the cable into blocks of whole periods with jittered pitch."""
-    L = p["length_m"]
-    pitch = p["pitch_mm"] / 1000.0
+def _deskew_track(w, S21, S23, S41, S43, S12, S14, S32, S34):
+    """Solve paper Eq. (6) for the P-port phase corrections (left, right).
+
+    The system has several roots at high frequency; the physical one is
+    followed by continuation from DC (2-D Newton, previous root scaled by
+    w as a delay-like initial guess)."""
+    import cmath
+    n = len(w)
+    thL = np.zeros(n)
+    thR = np.zeros(n)
+    resid = np.zeros(n)
+    a = [x.tolist() for x in (S21, S23, S41, S43, S12, S14, S32, S34)]
+
+    def res(k, x, y):
+        eL, eR = cmath.exp(1j * x), cmath.exp(1j * y)
+        r1 = cmath.phase((a[0][k] * eL * eR - a[1][k] * eR) / (a[3][k] - a[2][k] * eL))
+        r2 = cmath.phase((a[4][k] * eL * eR - a[5][k] * eL) / (a[7][k] - a[6][k] * eR))
+        return r1, r2
+
+    def sdd0(k, x, y):
+        eL, eR = cmath.exp(1j * x), cmath.exp(1j * y)
+        return abs(0.5 * (a[0][k] * eL * eR - a[1][k] * eR - a[2][k] * eL + a[3][k])) + 1e-15
+
+    def solve(k, x, y, px, py, mu_rel=1e-2, iters=60):
+        # Regularised Gauss-Newton on |r|^2 + mu*|theta|^2. For a nearly
+        # symmetric pair only thL - thR is well determined; the common shift
+        # lies along a shallow valley of near-roots, and the Tikhonov term
+        # picks the smallest-delay point on it. For a lumped delay line this
+        # recovers (tau, 0) to ~0.01 dB; mu is relative to the Jacobian scale.
+        r1, r2 = res(k, x, y)
+        for _ in range(iters):
+            h = 1e-6
+            a1, a2 = res(k, x + h, y)
+            b1, b2 = res(k, x, y + h)
+            j11, j21 = (a1 - r1) / h, (a2 - r2) / h
+            j12, j22 = (b1 - r1) / h, (b2 - r2) / h
+            t11 = j11 * j11 + j21 * j21
+            t22 = j12 * j12 + j22 * j22
+            mu = mu_rel * (t11 + t22) + 1e-18
+            g11, g22, g12 = t11 + mu, t22 + mu, j11 * j12 + j21 * j22
+            q1 = j11 * r1 + j21 * r2 + mu * (x - px)
+            q2 = j12 * r1 + j22 * r2 + mu * (y - py)
+            det = g11 * g22 - g12 * g12
+            dx = (g22 * q1 - g12 * q2) / det
+            dy = (-g12 * q1 + g11 * q2) / det
+            m = max(abs(dx), abs(dy))
+            if m > 0.3:
+                dx, dy = dx * 0.3 / m, dy * 0.3 / m
+            x, y = x - dx, y - dy
+            r1, r2 = res(k, x, y)
+            if m < 1e-10:
+                break
+        return x, y, r1 * r1 + r2 * r2, mu
+
+    # Same objective for every candidate; hysteresis keeps the continued
+    # branch unless the fresh zero-start solution is clearly better, which
+    # stops flip-flopping between two near-equal minima.
+    for k in range(n):
+        x, y, e, mu = solve(k, 0.0, 0.0, 0.0, 0.0)
+        best = (e + mu * (x * x + y * y), x, y, e)
+        if k > 0 and w[k - 1] > 0:
+            sc = w[k] / w[k - 1]
+            cx, cy, ce, cmu = solve(k, thL[k - 1] * sc, thR[k - 1] * sc, 0.0, 0.0)
+            cc = ce + cmu * (cx * cx + cy * cy)
+            if cc < 1.5 * best[0] + 1e-14:
+                best = (cc, cx, cy, ce)
+        thL[k], thR[k] = best[1], best[2]
+        # ambiguity flag: competing de-skew solutions give different |S'dd21|
+        sel = sdd0(k, best[1], best[2])
+        alts = [sdd0(k, x, y)]
+        if k > 0 and w[k - 1] > 0:
+            alts.append(sdd0(k, cx, cy))
+        resid[k] = max(abs(20 * math.log10(sel / v)) for v in alts)
+    return thL, thR, resid
+
+
+def _block_plan(p):
+    L, pitch = p["length_m"], p["pitch_mm"] / 1000.0
     n_tot = int(math.floor(L / pitch + 1e-9))
-    n_blocks = max(1, min(N_BLOCKS_MAX, n_tot))
+    jit = p["jitter_pct"] / 100.0
+    n_blocks = 1 if jit == 0 else max(1, min(N_BLOCKS_MAX, n_tot))
     rng = np.random.default_rng(int(p["seed"]))
     r = rng.standard_normal(n_blocks)
-    if n_blocks > 1:
-        r = (r - r.mean()) / (r.std() + 1e-12)
-    else:
-        r[:] = 0.0
-    jit = p["jitter_pct"] / 100.0
+    r = (r - r.mean()) / (r.std() + 1e-12) if n_blocks > 1 else np.zeros(1)
     counts = np.full(n_blocks, n_tot // n_blocks)
     counts[: n_tot % n_blocks] += 1
-    pitches = pitch * (1.0 + jit * r)
-    pitches = np.clip(pitches, 0.2 * pitch, None)
-    used = float(np.sum(counts * pitches))
-    rem = max(0.0, L - used)
+    pitches = np.clip(pitch * (1.0 + jit * r), 0.2 * pitch, None)
+    rem = max(0.0, L - float(np.sum(counts * pitches)))
     return counts, pitches, rem
 
 
 # ----------------------------------------------------------------------------
 # main entry
 # ----------------------------------------------------------------------------
-def simulate(params: dict | None = None) -> dict:
+def simulate(params=None):
     p = dict(DEFAULTS)
     if params:
         p.update({k: float(v) for k, v in params.items() if k in DEFAULTS})
     p["n_freq"] = int(p["n_freq"])
 
-    f = np.linspace(0, p["f_max_ghz"] * 1e9, p["n_freq"] + 1)[1:]  # skip DC
+    f = np.linspace(0, p["f_max_ghz"] * 1e9, p["n_freq"] + 1)[1:]
     df = f[1] - f[0]
-    counts, pitches, rem = _block_plan(p)
+    w = 2 * np.pi * f
     L = p["length_m"]
-    phases = {"P": 0.0, "N": math.radians(p["leg_phase_deg"])}
-    imb_sign = {"P": +1.0, "N": -1.0}
+    Rf = 2 * p["z0"] * p["loss_db_m_1g"] / 8.685889638 * np.sqrt(f / 1e9)
+    L0, Cn = _nominal_LC(p)
+    phP, phN = 0.0, math.radians(p["leg_phase_deg"])
+    pitch_nom = p["pitch_mm"] / 1000.0
+    counts, pitches, rem = _block_plan(p)
 
-    # ---------------- frequency domain: cascade each leg ------------------
-    u = (np.arange(SEG_PER_PERIOD) + 0.5) / SEG_PER_PERIOD  # mid-segment sample
-    theta_cell = 2 * np.pi * u
-    s21, s11 = {}, {}
-    for leg in ("P", "N"):
-        eps_c = _leg_eps(theta_cell, p, phases[leg], imb_sign[leg])
-        z_c = _leg_z(theta_cell, eps_c, p, phases[leg])
-        total = None
-        for n_k, pk in zip(counts, pitches):
-            if n_k == 0:
-                continue
-            seg = pk / SEG_PER_PERIOD
-            cell = None
-            for e, z in zip(eps_c, z_c):
-                m = _seg_abcd(f, e, z, seg, p)
-                cell = m if cell is None else _mm(cell, m)
-            blk = _mpow(cell, int(n_k))
-            total = blk if total is None else _mm(total, blk)
-        if rem > 1e-9:  # fractional last period (sets the residual skew)
-            pitch = p["pitch_mm"] / 1000.0
-            n_seg = max(1, int(math.ceil(rem / pitch * SEG_PER_PERIOD)))
-            seg = rem / n_seg
-            th = 2 * np.pi * (np.arange(n_seg) + 0.5) * seg / pitch
-            e_r = _leg_eps(th, p, phases[leg], imb_sign[leg])
-            z_r = _leg_z(th, e_r, p, phases[leg])
-            for e, z in zip(e_r, z_r):
-                m = _seg_abcd(f, e, z, seg, p)
-                total = m if total is None else _mm(total, m)
-        s21[leg], s11[leg] = _s21(total, p["z0"])
+    def slice_LC(theta):
+        eP, eN = _leg_eps(theta, p, phP, +1), _leg_eps(theta, p, phN, -1)
+        gP, gN = _leg_g(theta, p, phP), _leg_g(theta, p, phN)
+        D = np.diag([math.sqrt(eP / p["eps_mean"]), math.sqrt(eN / p["eps_mean"])])
+        G = np.diag([math.sqrt(gP), math.sqrt(gN)])
+        Gi = np.linalg.inv(G)
+        return G @ L0 @ G, D @ Gi @ Cn @ Gi @ D
 
-    sdd21 = 0.5 * (s21["P"] + s21["N"])
-    scd21 = 0.5 * (s21["P"] - s21["N"])
-    ref = np.exp(-_gamma(f, p["eps_mean"], p) * L)  # ideal uniform cable
+    # ---- cascade the cable --------------------------------------------------
+    total = None
+    u = (np.arange(SEG_PER_PERIOD) + 0.5) / SEG_PER_PERIOD
+    for n_k, pk in zip(counts, pitches):
+        if n_k == 0:
+            continue
+        cell = None
+        for th in 2 * np.pi * u:
+            Ls, Cs = slice_LC(th)
+            m = _seg_chain(w, Rf, Ls, Cs, pk / SEG_PER_PERIOD, p)
+            cell = m if cell is None else m @ cell
+        blk = _mpow(cell, int(n_k))
+        total = blk if total is None else blk @ total
+    if rem > 1e-9:
+        n_seg = max(1, int(math.ceil(rem / pitch_nom * SEG_PER_PERIOD)))
+        seg = rem / n_seg
+        for th in 2 * np.pi * (np.arange(n_seg) + 0.5) * seg / pitch_nom:
+            Ls, Cs = slice_LC(th)
+            m = _seg_chain(w, Rf, Ls, Cs, seg, p)
+            total = m if total is None else m @ total
+
+    # optional matched SE delay on P, in front of the cable (port-1 side)
+    if p["pre_skew_ps"] != 0:
+        # reciprocal matched z0 line on P (lossless), identity on N
+        th = w * p["pre_skew_ps"] * 1e-12
+        Dl = np.zeros((len(f), 4, 4), dtype=complex)
+        Dl[:, 0, 0] = Dl[:, 2, 2] = np.cos(th)
+        Dl[:, 0, 2] = Dl[:, 2, 0] = -1j * np.sin(th)
+        Dl[:, 1, 1] = Dl[:, 3, 3] = 1.0
+        total = total @ Dl
+
+    S = _chain_to_S(total)
+    # paper port numbering: P line 1->2, N line 3->4
+    iL_P, iL_N, iR_P, iR_N = 0, 1, 2, 3
+    S21, S23, S41, S43 = S[:, iR_P, iL_P], S[:, iR_P, iL_N], S[:, iR_N, iL_P], S[:, iR_N, iL_N]
+    S12, S14, S32, S34 = S[:, iL_P, iR_P], S[:, iL_P, iR_N], S[:, iL_N, iR_P], S[:, iL_N, iR_N]
+    S11 = S[:, iL_P, iL_P]
+    recip_err = float(np.max(np.abs(S - np.swapaxes(S, 1, 2))))
+
+    sdd21 = 0.5 * (S21 - S23 - S41 + S43)
+    sdd12 = 0.5 * (S12 - S14 - S32 + S34)
+    scd21 = 0.5 * (S21 - S23 + S41 - S43)
+    ref = np.exp(-_gamma_odd(f, p) * L)
     tau_ref = L * math.sqrt(p["eps_mean"]) / C0
+
+    # ---- paper Eqs. (2)-(3): frequency-domain phase skew --------------------
+    # sign: positive = P arrives later than N
+    ssd21, ssd41 = (S21 - S23) / math.sqrt(2), (S43 - S41) / math.sqrt(2)
+    ssd12, ssd32 = (S12 - S14) / math.sqrt(2), (S34 - S32) / math.sqrt(2)
+    skew21 = -np.unwrap(np.angle(ssd21 / ssd41)) / w
+    skew12 = -np.unwrap(np.angle(ssd12 / ssd32)) / w
+
+    # ---- de-skew (paper Eqs. 4-6) and SILD (Eqs. 7-8) -----------------------
+    # phase corrections thL (P, left) and thR (P, right) that zero both skews;
+    # signs chosen so the uncoupled case reproduces Eq. (1) exactly.
+    thL, thR, ds_res = _deskew_track(w, S21, S23, S41, S43, S12, S14, S32, S34)
+    eL, eR = np.exp(1j * thL), np.exp(1j * thR)
+    s0dd21 = 0.5 * (S21 * eL * eR - S23 * eR - S41 * eL + S43)
+    db = lambda x: 20 * np.log10(np.abs(x) + 1e-15)
+    sild = db(sdd21) - db(s0dd21)
+    fb = p["baud_gbd"] * 1e9
+    fr, ft = 0.75 * fb, 0.2365 * fb
+    Wt = np.sinc(f / fb) ** 2 / (1 + (f / fr) ** 8) / (1 + (f / ft) ** 4)
+    fom_sild = float(np.sqrt(np.mean(Wt * sild ** 2)))
 
     def phase_dev(h):
         return np.unwrap(np.angle(h / ref))
 
-    ph_p, ph_n, ph_d = phase_dev(s21["P"]), phase_dev(s21["N"]), phase_dev(sdd21)
-    # group delay of each leg = ideal delay - d(phase deviation)/d(omega)
-    # (ref's skin-effect phase term is shared by every trace, so it cancels in skew)
-    dw = 2 * np.pi * df
+    ph_d, ph_p, ph_n = phase_dev(sdd21), phase_dev(ssd21), phase_dev(ssd41)
 
-    def gdev(h):
-        # adjacent-sample phase increment of h/ref: immune to unwrap errors
-        r = h / ref
-        d = -np.angle(r[1:] * np.conj(r[:-1])) / dw
-        d = np.concatenate([[d[0]], 0.5 * (d[1:] + d[:-1]), [d[-1]]])
-        return tau_ref + d
-
-    gd_p, gd_n = gdev(s21["P"]), gdev(s21["N"])
-    skew_f = gd_p - gd_n
-
-    # ---------------- space domain: accumulated skew along z ---------------
-    # build the true (jittered) z grid period-by-period at 32 pts/period
-    zs, eps_p_z, eps_n_z = [], [], []
-    z0 = 0.0
-    pitch_nom = p["pitch_mm"] / 1000.0
+    # ---- isolated-leg delay difference along z ------------------------------
+    zs, ep_l, en_l = [], [], []
+    z0c = 0.0
     for n_k, pk in zip(counts, pitches):
         if n_k == 0:
             continue
-        npts = int(n_k) * 32
-        loc = (np.arange(npts) + 0.5) / 32.0  # in periods
-        zs.append(z0 + loc * pk)
-        th = 2 * np.pi * loc
-        eps_p_z.append(_leg_eps(th, p, phases["P"], 1.0))
-        eps_n_z.append(_leg_eps(th, p, phases["N"], -1.0))
-        z0 += n_k * pk
+        loc = (np.arange(int(n_k) * 32) + 0.5) / 32.0
+        zs.append(z0c + loc * pk)
+        ep_l.append(_leg_eps(2 * np.pi * loc, p, phP, 1.0))
+        en_l.append(_leg_eps(2 * np.pi * loc, p, phN, -1.0))
+        z0c += n_k * pk
     if rem > 1e-9:
         npts = max(2, int(math.ceil(rem / pitch_nom * 32)))
         loc = (np.arange(npts) + 0.5) / npts * rem
-        zs.append(z0 + loc)
-        th = 2 * np.pi * loc / pitch_nom
-        eps_p_z.append(_leg_eps(th, p, phases["P"], 1.0))
-        eps_n_z.append(_leg_eps(th, p, phases["N"], -1.0))
+        zs.append(z0c + loc)
+        ep_l.append(_leg_eps(2 * np.pi * loc / pitch_nom, p, phP, 1.0))
+        en_l.append(_leg_eps(2 * np.pi * loc / pitch_nom, p, phN, -1.0))
     z = np.concatenate(zs)
-    ep, en = np.concatenate(eps_p_z), np.concatenate(eps_n_z)
+    ep, en = np.concatenate(ep_l), np.concatenate(en_l)
     dz = np.diff(np.concatenate([[0.0], (z[:-1] + z[1:]) / 2, [L]]))
-    skew_z = np.cumsum((np.sqrt(ep) - np.sqrt(en)) / C0 * dz)  # seconds
-    skew_out = float(skew_z[-1])
+    skew_z = np.cumsum((np.sqrt(ep) - np.sqrt(en)) / C0 * dz)
+    skew_iso = float(skew_z[-1]) + p["pre_skew_ps"] * 1e-12
 
-    # ---------------- time domain: step response ---------------------------
-    # Gaussian edge: 10-90 rise -> sigma_t = tr/2.563, H(f)=exp(-(2 pi f sigma)^2/2)
-    sig = p["rise_ps"] * 1e-12 / 2.563
-    g = np.exp(-0.5 * (2 * np.pi * f * sig) ** 2)
-    n_fft = 2 * (len(f) + 1)
-    t = np.arange(n_fft) / (n_fft * df)
-
-    def step(h):
-        spec = np.concatenate([[1.0 + 0j], h * g])  # DC gain ~1 for matched line
-        imp = np.fft.irfft(spec, n=n_fft)
-        return np.cumsum(imp)
-
-    st_p, st_n, st_d = step(s21["P"]), step(s21["N"]), step(sdd21)
-    # window: 120 ps before the ideal delay to 380 ps after
-    t0 = tau_ref
-    win = (t >= t0 - 120e-12) & (t <= t0 + 380e-12)
-    t_win = (t[win] - t0) * 1e12
-
-    def cross50(y):
-        y = y[win]
-        fin = y[-1] if abs(y[-1]) > 1e-6 else 1.0
-        yn = y / fin
-        idx = np.where(yn >= 0.5)[0]
-        if len(idx) == 0 or idx[0] == 0:
-            return None
-        i = idx[0]
-        x0, x1 = t_win[i - 1], t_win[i]
-        y0, y1 = yn[i - 1], yn[i]
-        return float(x0 + (0.5 - y0) * (x1 - x0) / (y1 - y0 + 1e-15))
-
-    c_p, c_n = cross50(st_p), cross50(st_n)
-
-    # ---------------- analytic markers -------------------------------------
-    f_bragg = C0 / (2 * pitch_nom * math.sqrt(p["eps_mean"]))
-    braggs = [n * f_bragg for n in range(1, 12) if n * f_bragg <= f[-1]]
-    f_skew_null = 1.0 / (2 * abs(skew_out)) if abs(skew_out) > 1e-15 else None
-
-    il_dd = 20 * np.log10(np.abs(sdd21) + 1e-15)
-    il_ref = 20 * np.log10(np.abs(ref) + 1e-15)
-    excess = il_dd - il_ref
-    i_worst = int(np.argmin(excess))
-    mc = 20 * np.log10(np.abs(scd21) + 1e-15)
-
-    # Nyquist reference points
-    def at(fg, arr):
-        return float(np.interp(fg * 1e9, f, arr))
-
-    # min/max decimation (oscilloscope style) so the ripple never aliases
     n_bins = 1500
     if len(z) > 2 * n_bins:
         edges = np.linspace(0, len(z), n_bins + 1).astype(int)
         zz, ss = [], []
         for a, b in zip(edges[:-1], edges[1:]):
-            seg = skew_z[a:b]
-            i1, i2 = int(np.argmin(seg)), int(np.argmax(seg))
-            for i in sorted((i1, i2)):
-                zz.append(z[a + i]); ss.append(seg[i])
+            sg = skew_z[a:b]
+            for i in sorted((int(np.argmin(sg)), int(np.argmax(sg)))):
+                zz.append(z[a + i]); ss.append(sg[i])
         z_plot, s_plot = np.array(zz), np.array(ss)
     else:
         z_plot, s_plot = z, skew_z
-    # full-resolution zoom: first 4 periods
     nz = min(len(z), 32 * 4)
-    out = {
+
+    # ---- time domain: single-ended TDT (P driven alone, N driven alone) -----
+    sig = p["rise_ps"] * 1e-12 / 2.563
+    g = np.exp(-0.5 * (2 * np.pi * f * sig) ** 2)
+    n_fft = 16 * (len(f) + 1)          # zero-padded: 1.25 ps time grid
+    t = np.arange(n_fft) / (n_fft * df)
+
+    def step(h, dc):
+        return np.cumsum(np.fft.irfft(np.concatenate([[dc], h * g]), n=n_fft))
+
+    st_p, st_n, st_d = step(S21, 1.0), step(S43, 1.0), step(sdd21, 1.0)
+    win = (t >= tau_ref - 120e-12) & (t <= tau_ref + 380e-12)
+    t_win = (t[win] - tau_ref) * 1e12
+
+    def cross(y, lvl):
+        y = y[win]
+        yn = y / (y[-1] if abs(y[-1]) > 1e-6 else 1.0)
+        idx = np.where(yn >= lvl)[0]
+        if len(idx) == 0 or idx[0] == 0:
+            return None
+        i = idx[0]
+        return float(t_win[i - 1] + (lvl - yn[i - 1]) * (t_win[i] - t_win[i - 1]) / (yn[i] - yn[i - 1] + 1e-15))
+
+    edge = {}
+    for lvl in (0.2, 0.5, 0.8):
+        a, b = cross(st_p, lvl), cross(st_n, lvl)
+        edge[str(lvl)] = (a - b) if (a is not None and b is not None) else None
+
+    # ---- markers & summary ---------------------------------------------------
+    f_bragg = C0 / (2 * pitch_nom * math.sqrt(p["eps_mean"]))
+    braggs = [n * f_bragg for n in range(1, 12) if n * f_bragg <= f[-1]]
+    d_eo_tot = abs(p["d_eo_ps_m"]) * 1e-12 * L
+    f_beat = (1.0 / d_eo_tot) if d_eo_tot > 0 else None
+    beats = [n * f_beat for n in range(1, 40) if f_beat and n * f_beat <= f[-1]]
+
+    il_dd, il_ref = db(sdd21), db(ref)
+    excess = il_dd - il_ref
+    iw = int(np.argmin(excess))
+    mc = np.maximum(db(scd21), -120)
+    at = lambda fg, arr: float(np.interp(fg * 1e9, f, arr))
+    band = f <= 0.5 * fb if 0.5 * fb <= f[-1] else np.ones_like(f, bool)
+
+    r4 = lambda a, n=4: np.round(np.asarray(a, float), n).tolist()
+    return {
         "params": p,
-        "f_ghz": (f / 1e9).round(5).tolist(),
-        "il_p": (20 * np.log10(np.abs(s21["P"]) + 1e-15)).round(4).tolist(),
-        "il_n": (20 * np.log10(np.abs(s21["N"]) + 1e-15)).round(4).tolist(),
-        "il_dd": il_dd.round(4).tolist(),
-        "il_ref": il_ref.round(4).tolist(),
-        "rl_p": (20 * np.log10(np.abs(s11["P"]) + 1e-15)).round(3).tolist(),
-        "scd21": np.maximum(mc, -120).round(3).tolist(),
-        "ph_p_deg": np.degrees(ph_p).round(4).tolist(),
-        "ph_n_deg": np.degrees(ph_n).round(4).tolist(),
-        "ph_dd_deg": np.degrees(ph_d).round(4).tolist(),
-        "ph_pn_deg": np.degrees(ph_p - ph_n).round(4).tolist(),
-        "skew_f_ps": (skew_f * 1e12).round(4).tolist(),
-        "z_m": z_plot.round(6).tolist(),
-        "skew_z_ps": (s_plot * 1e12).round(5).tolist(),
-        "zoom_z_mm": (z[:nz] * 1000).round(4).tolist(),
-        "zoom_skew_fs": (skew_z[:nz] * 1e15).round(4).tolist(),
-        "zoom_eps_p": ep[:nz].round(6).tolist(),
-        "zoom_eps_n": en[:nz].round(6).tolist(),
-        "t_ps": t_win.round(3).tolist(),
-        "step_p": st_p[win].round(5).tolist(),
-        "step_n": st_n[win].round(5).tolist(),
-        "step_d": st_d[win].round(5).tolist(),
+        "f_ghz": r4(f / 1e9, 5),
+        "il_dd": r4(il_dd), "il_dd12": r4(db(sdd12)), "il_ref": r4(il_ref),
+        "il_p": r4(db(S21)), "il_dd0": r4(db(s0dd21)), "scd21": r4(mc, 3),
+        "sild": r4(sild, 5),
+        "sild_amb_db": r4(ds_res, 4),
+        "ph_dd_deg": r4(np.degrees(ph_d)), "ph_p_deg": r4(np.degrees(ph_p)),
+        "ph_n_deg": r4(np.degrees(ph_n)), "ph_pn_deg": r4(np.degrees(ph_p - ph_n)),
+        "skew21_ps": r4(skew21 * 1e12), "skew12_ps": r4(skew12 * 1e12),
+        "z_m": r4(z_plot, 6), "skew_z_ps": r4(s_plot * 1e12, 5),
+        "zoom_z_mm": r4(z[:nz] * 1000), "zoom_skew_fs": r4(skew_z[:nz] * 1e15),
+        "zoom_eps_p": r4(ep[:nz], 6), "zoom_eps_n": r4(en[:nz], 6),
+        "t_ps": r4(t_win, 3), "step_p": r4(st_p[win], 5), "step_n": r4(st_n[win], 5), "step_d": r4(st_d[win], 5),
         "summary": {
             "f_bragg_ghz": f_bragg / 1e9,
             "bragg_ghz": [b / 1e9 for b in braggs],
-            "f_skew_null_ghz": (f_skew_null / 1e9) if f_skew_null else None,
+            "f_beat_ghz": (f_beat / 1e9) if f_beat else None,
+            "beat_ghz": [b / 1e9 for b in beats],
             "delay_ns": tau_ref * 1e9,
-            "skew_out_ps": skew_out * 1e12,
+            "skew_iso_ps": skew_iso * 1e12,
             "skew_ripple_pp_ps": float((skew_z.max() - skew_z.min()) * 1e12),
-            "skew_step_ps": (c_p - c_n) if (c_p is not None and c_n is not None) else None,
-            "worst_excess_db": float(excess[i_worst]),
-            "worst_excess_ghz": float(f[i_worst] / 1e9),
-            "mc_peak_db": float(max(mc.max(), -120.0)),
+            "skew21_pk_ps": float(np.max(np.abs(skew21[band])) * 1e12),
+            "skew12_pk_ps": float(np.max(np.abs(skew12[band])) * 1e12),
+            "skew21_lf_ps": float(skew21[0] * 1e12),
+            "skew12_lf_ps": float(skew12[0] * 1e12),
+            "edge_skew_ps": edge,
+            "fom_sild_db": fom_sild,
+            "sild_max_db": float(np.max(np.abs(sild[band]))),
+            "sild_amb_frac": float(np.mean(ds_res > 0.05)),
+            "worst_excess_db": float(excess[iw]),
+            "worst_excess_ghz": float(f[iw] / 1e9),
+            "mc_peak_db": float(mc.max()),
             "mc_peak_ghz": float(f[int(np.argmax(mc))] / 1e9),
             "il_at_26g": at(26.5625, il_dd),
-            "skew_f_pp_ps": float(np.subtract(*np.percentile(skew_f, [99.5, 0.5])) * 1e12),
-            "skew_f_dc_ps": float(skew_f[0] * 1e12),
             "n_periods": int(np.sum(counts)),
             "remainder_mm": rem * 1000.0,
+            "recip_err": recip_err,
+            "k_coupling": (p["ze"] - p["z0"]) / (p["ze"] + p["z0"]),
         },
     }
-    return out
 
 
-def simulate_json(params_json: str) -> str:
+def simulate_json(params_json):
     return json.dumps(simulate(json.loads(params_json) if params_json else None))
 
 
 if __name__ == "__main__":
     import time
-
-    t = time.time()
+    t0 = time.time()
     r = simulate()
-    print(f"{time.time() - t:.3f}s")
+    print(f"{time.time() - t0:.3f}s")
     print(json.dumps(r["summary"], indent=2))

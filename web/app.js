@@ -9,26 +9,35 @@
     { key: "pitch_mm", label: "Pitch period Λ", min: 1, max: 30, step: 0.1, val: 6, unit: "mm", fmt: 1,
       hint: "Period of the extrusion, twist or wrap variation" },
     { key: "dk_amp_pct", label: "Dk variation amplitude", min: 0, max: 5, step: 0.05, val: 1.5, unit: "% pk", fmt: 2,
-      hint: "Peak periodic deviation of the leg's effective Dk" },
-    { key: "length_m", label: "Cable length", min: 0.25, max: 5, step: 0.01, val: 2, unit: "m", fmt: 2 },
+      hint: "Peak periodic deviation of each leg's effective Dk" },
+    { key: "length_m", label: "Cable length", min: 0.25, max: 5, step: 0.01, val: 1.5, unit: "m", fmt: 2 },
+  ];
+  const COUPLING = [
+    { key: "ze", label: "Even-mode impedance Ze", min: 50, max: 90, step: 0.5, val: 70, unit: "Ω", fmt: 1,
+      extra: (v) => ` · k ${((v - 50) / (v + 50)).toFixed(3)}`,
+      hint: "Odd-mode Zo fixed at 50 Ω. 50 Ω means uncoupled legs (stripline-like, constant skew)." },
+    { key: "d_eo_ps_m", label: "Even − odd delay Δτeo", min: -80, max: 40, step: 0.5, val: -35, unit: "ps/m", fmt: 1,
+      hint: "Modal velocity split. Negative: even mode faster (dual-extruded twinax). Sets the skew oscillation period 1/(|Δτeo|·L)." },
+    { key: "pre_skew_ps", label: "Lumped delay on P (left end)", min: -5, max: 5, step: 0.05, val: 0, unit: "ps", fmt: 2,
+      hint: "Matched delay line before the cable, as in the paper's Figs. 5–6" },
   ];
   const SECONDARY = [
     { key: "leg_phase_deg", label: "N-leg phase offset", min: 0, max: 180, step: 5, val: 180, unit: "°", fmt: 0,
       hint: "180° moves dielectric from one leg to the other; 0° is in-phase" },
+    { key: "dk_imb_pct", label: "Static Dk imbalance", min: 0, max: 1, step: 0.01, val: 0.1, unit: "%", fmt: 2,
+      hint: "Constant P/N difference: the distributed skew that coupling redistributes" },
     { key: "jitter_pct", label: "Pitch irregularity", min: 0, max: 10, step: 0.1, val: 0, unit: "% rms", fmt: 1,
       hint: "Block-to-block pitch variation, which smears the Bragg nulls" },
     { key: "harm_pct", label: "Profile harmonics", min: 0, max: 100, step: 5, val: 0, unit: "%", fmt: 0,
       hint: "2nd and 3rd harmonic content, which adds nulls at 2f_B and 3f_B" },
     { key: "z_amp_pct", label: "Geometric Z ripple", min: -3, max: 3, step: 0.05, val: 0.5, unit: "% pk", fmt: 2,
       hint: "Positive: a thicker wall raises Z where Dk rises, partly cancelling the Dk-induced Z dip (½·Dk%). Negative: adds to it." },
-    { key: "dk_imb_pct", label: "Static Dk imbalance", min: 0, max: 1, step: 0.01, val: 0, unit: "%", fmt: 2,
-      hint: "Constant P/N difference, which gives linear skew per metre" },
     { key: "eps_mean", label: "Mean effective Dk", min: 1.3, max: 2.3, step: 0.01, val: 1.65, unit: "", fmt: 2 },
     { key: "loss_db_m_1g", label: "Conductor loss @1 GHz", min: 0.2, max: 1.4, step: 0.01, val: 0.55, unit: "dB/m", fmt: 2,
       hint: "Per leg, scaling as √f; roughly 0.4 for 26 AWG and 0.7 for 32 AWG" },
     { key: "rise_ps", label: "Stimulus rise time", min: 5, max: 40, step: 1, val: 12, unit: "ps", fmt: 0 },
   ];
-  const ALL = [...PRIMARY, ...SECONDARY];
+  const ALL = [...PRIMARY, ...COUPLING, ...SECONDARY];
   const state = Object.fromEntries(ALL.map((c) => [c.key, c.val]));
 
   function buildControls(host, list, primary) {
@@ -46,7 +55,7 @@
     }
   }
   function showVal(c) {
-    document.getElementById("v-" + c.key).textContent = Number(state[c.key]).toFixed(c.fmt) + (c.unit ? " " + c.unit : "");
+    document.getElementById("v-" + c.key).textContent = Number(state[c.key]).toFixed(c.fmt) + (c.unit ? " " + c.unit : "") + (c.extra ? c.extra(state[c.key]) : "");
   }
   function setAll(vals) {
     for (const c of ALL) {
@@ -57,11 +66,14 @@
     schedule(0);
   }
   buildControls(document.getElementById("primary"), PRIMARY, true);
+  buildControls(document.getElementById("coupling"), COUPLING, false);
   buildControls(document.getElementById("secondary"), SECONDARY, false);
 
   const PRESETS = [
-    { name: "Eccentric extrusion", v: {} },
-    { name: "Static Dk imbalance", v: { dk_imb_pct: 0.4, dk_amp_pct: 1.0 } },
+    { name: "Default: eccentric extrusion", v: {} },
+    { name: "Paper Fig. 6: 2 ps delay line", v: { dk_amp_pct: 0, z_amp_pct: 0, dk_imb_pct: 0, pre_skew_ps: 2 } },
+    { name: "Uncoupled legs (constant skew)", v: { ze: 50, d_eo_ps_m: 0 } },
+    { name: "Static Dk imbalance 0.4%", v: { dk_imb_pct: 0.4, dk_amp_pct: 1.0 } },
     { name: "Pitch jitter 4%", v: { jitter_pct: 4 } },
     { name: "Long pitch + harmonics", v: { pitch_mm: 18, harm_pct: 70, dk_amp_pct: 2, z_amp_pct: -0.5 } },
     { name: "In-phase variation", v: { leg_phase_deg: 0 } },
@@ -104,7 +116,8 @@
   function makeChart(id, legendId, cfg) {
     const ds = cfg.series.map((s) => ({
       label: s.label, data: [], borderColor: s.color, borderWidth: s.width || 1.4,
-      borderDash: s.dash ? [5, 4] : [], pointRadius: 0, tension: 0, fill: false, yAxisID: s.axis || "y",
+      borderDash: s.dash ? [5, 4] : [], pointRadius: s.points ? 2.6 : 0, showLine: !s.points, order: s.points ? -1 : 0,
+      pointBackgroundColor: s.color, pointBorderWidth: 0, tension: 0, fill: false, yAxisID: s.axis || "y",
     }));
     const lg = document.getElementById(legendId);
     lg.innerHTML = cfg.series.map((s) => `<span><i class="${s.dash ? "dash" : ""}" style="border-color:${s.color}"></i>${s.label}</span>`).join("");
@@ -131,19 +144,24 @@
   }
 
   const charts = {
-    il: makeChart("c-il", "lg-il", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 2, series: [
-      { label: "SDD21", color: C.d, width: 1.8 }, { label: "Uniform cable", color: C.ref, dash: true },
-      { label: "S21 P-leg", color: C.p, width: 1 }, { label: "SCD21 (mode conv.)", color: C.mc, width: 1.2 }] }),
+    sk: makeChart("c-sk", "lg-sk", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "ps", tipFmt: 3, series: [
+      { label: "t_skew,21  left → right (port 2)", color: C.p, width: 1.8 },
+      { label: "t_skew,12  right → left (port 1)", color: C.n, width: 1.4 },
+      { label: "Isolated-leg skew Στ_P − Στ_N", color: C.ref, dash: true }] }),
+    il: makeChart("c-il", "lg-il", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 3, series: [
+      { label: "SDD21", color: C.d, width: 1.8 }, { label: "S′DD21 de-skewed", color: C.acc, width: 1.1, dash: true },
+      { label: "Uniform cable", color: C.ref, dash: true }, { label: "SCD21 (mode conv.)", color: C.mc, width: 1.2 }] }),
+    sild: makeChart("c-sild", "lg-sild", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "dB", tipFmt: 4, series: [
+      { label: "SILD = |SDD21| − |S′DD21|", color: C.acc, width: 1.6 },
+      { label: "Eq. 6 root not unique (>0.05 dB spread)", color: C.mc, width: 0, points: true }] }),
     ph: makeChart("c-ph", "lg-ph", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "deg", tipFmt: 3, series: [
-      { label: "SDD21 Δφ", color: C.d, width: 1.8 }, { label: "P-leg Δφ", color: C.p, width: 1 },
-      { label: "N-leg Δφ", color: C.n, width: 1 }, { label: "φP − φN", color: C.mc, width: 1.2, dash: true }] }),
-    sf: makeChart("c-sf", "lg-sf", { xMin: 0, xMax: 50, xTitle: "Frequency (GHz)", yTitle: "ps", tipFmt: 4, series: [
-      { label: "Group-delay skew", color: C.acc, width: 1.6 }, { label: "Spatial-integral skew", color: C.ref, dash: true }] }),
+      { label: "SDD21 Δφ", color: C.d, width: 1.8 }, { label: "SSD21 (P out) Δφ", color: C.p, width: 1 },
+      { label: "SSD41 (N out) Δφ", color: C.n, width: 1 }, { label: "φP − φN", color: C.mc, width: 1.2, dash: true }] }),
+    st: makeChart("c-st", "lg-st", { xMin: -120, xMax: 380, xTitle: "Time relative to odd-mode delay (ps)", yTitle: "normalised", tipFmt: 4, series: [
+      { label: "S21 P alone", color: C.p, width: 1.3 }, { label: "S43 N alone", color: C.n, width: 1.3, dash: true },
+      { label: "SDD21", color: C.d, width: 1.8 }] }),
     sz: makeChart("c-sz", "lg-sz", { xMin: 0, xTitle: "Position z (m)", yTitle: "ps", tipFmt: 4, series: [
-      { label: "Δτ(z) = τP − τN", color: C.acc, width: 1.1 }] }),
-    st: makeChart("c-st", "lg-st", { xMin: -120, xMax: 380, xTitle: "Time relative to ideal delay (ps)", yTitle: "normalised", tipFmt: 4, series: [
-      { label: "P leg", color: C.p, width: 1.3 }, { label: "N leg", color: C.n, width: 1.3, dash: true },
-      { label: "Differential", color: C.d, width: 1.8 }] }),
+      { label: "Δτ(z) = τP − τN, isolated legs", color: C.acc, width: 1.1 }] }),
     zm: makeChart("c-zm", "lg-zm", { xMin: 0, xTitle: "Position z (mm)", yTitle: "local Dk", y2Title: "skew (fs)", tipFmt: 4, series: [
       { label: "Dk P", color: C.p, width: 1.4 }, { label: "Dk N", color: C.n, width: 1.4 },
       { label: "Δτ(z) (fs)", color: C.acc, width: 1.6, axis: "y2" }] }),
@@ -155,20 +173,41 @@
   // ------------------------------------------------------------ render
   function render(r) {
     const S = r.summary, f = r.f_ghz;
-    const braggMarks = S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: i === 0 ? `f_B ${b.toFixed(2)}` : `×${i + 1}` }));
-    const skewMark = S.f_skew_null_ghz && S.f_skew_null_ghz < 50 ? [{ x: S.f_skew_null_ghz, color: C.mc, label: `1/(2Δτ) ${S.f_skew_null_ghz.toFixed(2)}`, row: 1 }] : [];
+    const periodic = Math.abs(r.params.dk_amp_pct) > 0 || Math.abs(r.params.z_amp_pct) > 0;
+    const braggMarks = !periodic ? [] : S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: i === 0 ? `f_B ${b.toFixed(2)}` : `×${i + 1}` }));
+    const beatMarks = (S.beat_ghz || []).map((b, i) => ({ x: b, color: C.mc, label: i === 0 ? `1/(|Δτeo|L) ${b.toFixed(2)}` : `×${i + 1}`, row: 1 }));
+    const nyq = [{ x: 26.5625, color: C.ref, label: "Nyquist 26.56", row: 2 }];
+
+    // phase skew (paper Eqs. 2-3)
+    const sk = charts.sk;
+    sk.data.datasets[0].data = xy(f, r.skew21_ps);
+    sk.data.datasets[1].data = xy(f, r.skew12_ps);
+    sk.data.datasets[2].data = [{ x: 0, y: S.skew_iso_ps }, { x: 50, y: S.skew_iso_ps }];
+    const allSk = [...r.skew21_ps, ...r.skew12_ps, S.skew_iso_ps, 0];
+    const lo = pct(allSk, 0.004), hi = pct(allSk, 0.996), span = Math.max(hi - lo, 0.05);
+    sk.options.scales.y.min = lo - span * 0.12; sk.options.scales.y.max = hi + span * 0.12;
+    sk.options.plugins.vmarks.marks = [...beatMarks, ...braggMarks];
 
     // insertion loss
     const il = charts.il;
     il.data.datasets[0].data = xy(f, r.il_dd);
-    il.data.datasets[1].data = xy(f, r.il_ref);
-    il.data.datasets[2].data = xy(f, r.il_p);
+    il.data.datasets[1].data = xy(f, r.il_dd0);
+    il.data.datasets[2].data = xy(f, r.il_ref);
     il.data.datasets[3].data = xy(f, r.scd21);
-    const ilMin = Math.min(...r.il_dd);
-    const floor = Math.min(ilMin, r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
+    const floor = Math.min(Math.min(...r.il_dd), r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
     il.options.scales.y.min = Math.max(-80, Math.floor(floor / 10) * 10);
     il.options.scales.y.max = 0;
-    il.options.plugins.vmarks.marks = [...braggMarks, ...skewMark];
+    il.options.plugins.vmarks.marks = [...braggMarks, ...beatMarks];
+
+    // SILD
+    const sd = charts.sild;
+    sd.data.datasets[0].data = xy(f, r.sild);
+    const amb = [];
+    for (let i = 0; i < f.length; i++) if (r.sild_amb_db[i] > 0.05) amb.push({ x: f[i], y: r.sild[i] });
+    sd.data.datasets[1].data = amb;
+    const sl = pct(r.sild, 0.003), sh = pct(r.sild, 0.997), sp = Math.max(sh - sl, 0.02);
+    sd.options.scales.y.min = Math.min(sl - sp * 0.15, -0.01); sd.options.scales.y.max = Math.max(sh + sp * 0.15, 0.01);
+    sd.options.plugins.vmarks.marks = [...braggMarks, ...beatMarks, ...nyq];
 
     // phase deviation
     const p = charts.ph;
@@ -179,17 +218,7 @@
     const allPh = [...r.ph_dd_deg, ...r.ph_p_deg, ...r.ph_n_deg, ...r.ph_pn_deg];
     const pl = pct(allPh, 0.003), phh = pct(allPh, 0.997), pad = Math.max(0.05, (phh - pl) * 0.12);
     p.options.scales.y.min = pl - pad; p.options.scales.y.max = phh + pad;
-    p.options.plugins.vmarks.marks = braggMarks;
-
-    // skew vs frequency
-    const sf = charts.sf;
-    sf.data.datasets[0].data = xy(f, r.skew_f_ps);
-    sf.data.datasets[1].data = [{ x: 0, y: S.skew_out_ps }, { x: 50, y: S.skew_out_ps }];
-    const lo = pct(r.skew_f_ps, 0.005), hi = pct(r.skew_f_ps, 0.995);
-    const span = Math.max(hi - lo, Math.abs(S.skew_out_ps) * 0.2, 0.02);
-    sf.options.scales.y.min = Math.min(lo, S.skew_out_ps) - span * 0.25;
-    sf.options.scales.y.max = Math.max(hi, S.skew_out_ps) + span * 0.25;
-    sf.options.plugins.vmarks.marks = [...braggMarks, ...skewMark];
+    p.options.plugins.vmarks.marks = [...braggMarks, ...beatMarks];
 
     // skew vs position
     const sz = charts.sz;
@@ -213,23 +242,26 @@
     renderKpis(S);
   }
 
-  function kpi(k, v, unit, sub) {
-    return `<div class="kpi"><div class="k" title="${k}">${k}</div><div class="v">${v}<small>${unit}</small></div><div class="s" title="${sub || ""}">${sub || "&nbsp;"}</div></div>`;
+  function kpi(k, v, unit, sub, tone) {
+    return `<div class="kpi${tone ? " " + tone : ""}"><div class="k" title="${k}">${k}</div><div class="v">${v}<small>${unit}</small></div><div class="s" title="${sub || ""}">${sub || "&nbsp;"}</div></div>`;
   }
   const fx = (v, d) => (v == null ? "—" : Number(v).toFixed(d));
+  const ps = (v) => (v == null ? "—" : Math.abs(v) < 1 ? fx(v * 1000, 0) + " fs" : fx(v, 2) + " ps");
   function renderKpis(S) {
-    const skewAbs = Math.abs(S.skew_out_ps);
-    const fmtSkew = skewAbs < 1 ? fx(S.skew_out_ps * 1000, 1) : fx(S.skew_out_ps, 2);
+    const E = S.edge_skew_ps || {};
+    const fom = S.fom_sild_db, fomTone = fom < 0.1 ? "good" : fom < 0.25 ? "warn" : "bad";
     document.getElementById("kpis").innerHTML = [
-      kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods + ${fx(S.remainder_mm, 2)} mm · τ ${fx(S.delay_ns, 2)} ns`),
-      kpi("Output skew", fmtSkew, skewAbs < 1 ? "fs" : "ps", `Edge 50%: ${S.skew_step_ps == null ? "—" : Math.abs(S.skew_step_ps) < 1 ? fx(S.skew_step_ps * 1000, 0) + " fs" : fx(S.skew_step_ps, 2) + " ps"}`),
-      kpi("Skew ripple along z", S.skew_ripple_pp_ps < 1 ? fx(S.skew_ripple_pp_ps * 1000, 1) : fx(S.skew_ripple_pp_ps, 2), S.skew_ripple_pp_ps < 1 ? "fs p-p" : "ps p-p", "Peak-to-peak Δτ(z)"),
-      kpi("Worst excess IL", fx(S.worst_excess_db, 2), "dB", `at ${fx(S.worst_excess_ghz, 2)} GHz vs. uniform`),
-      kpi("Peak SCD21", S.mc_peak_db <= -119 ? "< −120" : fx(S.mc_peak_db, 1), "dB", `at ${fx(S.mc_peak_ghz, 2)} GHz`),
+      kpi("Peak phase skew L→R", fx(S.skew21_pk_ps, 2), "ps", `R→L ${fx(S.skew12_pk_ps, 2)} ps · LF ${fx(S.skew21_lf_ps, 2)} / ${fx(S.skew12_lf_ps, 2)}`),
+      kpi("Isolated-leg skew", fx(S.skew_iso_ps, 2), "ps", "Στ_P − Στ_N if legs were uncoupled"),
+      kpi("FOM SILD", fx(fom, 3), "dB", `max |SILD| ${fx(S.sild_max_db, 2)} dB · ` + (S.sild_amb_frac > 0 ? `${fx(S.sild_amb_frac * 100, 1)}% ambiguous` : "paper: BER flat < 0.2–0.3"), fomTone),
+      kpi("Skew beat period", S.f_beat_ghz ? fx(S.f_beat_ghz, 2) : "∞", "GHz", `1/(|Δτeo|·L) · k ${fx(S.k_coupling, 3)}`),
+      kpi("TDT skew @ 50%", E["0.5"] == null ? "—" : fx(E["0.5"], 2), "ps", `20% ${ps(E["0.2"])} · 80% ${ps(E["0.8"])}`),
+      kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods · τ ${fx(S.delay_ns, 2)} ns`),
+      kpi("Worst excess IL", fx(S.worst_excess_db, 2), "dB", `at ${fx(S.worst_excess_ghz, 2)} GHz · SCD21 pk ${S.mc_peak_db <= -119 ? "< −120" : fx(S.mc_peak_db, 1)} dB`),
       kpi("SDD21 @ 26.56 GHz", fx(S.il_at_26g, 2), "dB", "Nyquist, 106G PAM4"),
     ].join("");
   }
-  document.getElementById("kpis").innerHTML = Array.from({ length: 6 }, () => `<div class="kpi skel"><div class="k">&nbsp;</div><div class="v">0000</div><div class="s">&nbsp;</div></div>`).join("");
+  document.getElementById("kpis").innerHTML = Array.from({ length: 8 }, () => `<div class="kpi skel"><div class="k">&nbsp;</div><div class="v">0000</div><div class="s">&nbsp;</div></div>`).join("");
 
   // ------------------------------------------------------------ engine
   const eng = document.getElementById("engine"), engText = document.getElementById("engineText");

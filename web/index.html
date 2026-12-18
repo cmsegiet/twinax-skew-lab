@@ -22,7 +22,7 @@
       </svg>
       <div>
         <h1>Twinax Skew Lab</h1>
-        <p class="sub">Periodic structure → phase, skew, suck-outs · DC–50 GHz</p>
+        <p class="sub">Coupled-pair skew, SILD and suck-outs · DC–50 GHz</p>
       </div>
     </header>
 
@@ -31,6 +31,11 @@
     <section class="group">
       <h2>Primary</h2>
       <div id="primary"></div>
+    </section>
+
+    <section class="group">
+      <h2>Pair coupling</h2>
+      <div id="coupling"></div>
     </section>
 
     <section class="group">
@@ -46,10 +51,11 @@
     <details class="model">
       <summary>Model assumptions</summary>
       <ul>
-        <li>Each leg is a shield-referenced 50 Ω line; Dk and Z vary as s(2πz/Λ + φ). The N-leg phase φ is 180° for eccentric extrusion or twist, where dielectric shifts from one leg to the other.</li>
-        <li>Each period is split into 16 ABCD slices and raised to the number of whole periods. The cable is split into blocks, and pitch jitter gives each block its own pitch.</li>
-        <li>Loss is causal skin effect plus tan δ. The legs are uncoupled, so SDD21 = (S21P+S21N)/2 and SCD21 = (S21P−S21N)/2.</li>
-        <li>Bragg markers: fₙ = n·c / (2Λ√ε). Skew-null marker: f = 1 / (2Δτ).</li>
+        <li>The pair is a coupled 4-port line (P 1→2, N 3→4) with symmetric L/C built from Zo = 50 Ω, Ze, τo = √ε/c and τe = τo + Δτeo. Each slice scales P and N by their local Dk and Z, so asymmetry couples the odd and even modes.</li>
+        <li>Dk and Z vary as s(2πz/Λ + φ). Each period is 16 slices of the exact 4×4 matrix exponential, raised to the number of whole periods. Pitch jitter splits the cable into blocks, each with its own pitch.</li>
+        <li>Phase skew follows Nozadze et al., Eqs. 2–3: t_skew,21 = [∠SSD21 − ∠SSD41]/2πf, with SSD21 = (S21 − S23)/√2 and SSD41 = (S43 − S41)/√2.</li>
+        <li>De-skew (Eq. 6) solves for P-port phase corrections at both ends that zero both skews. Where FEXT exceeds through (near half-beat frequencies), Eq. 6 is ill-conditioned and can have several roots with different SILD. A Tikhonov-regularised solve picks the smallest correction, which recovers a lumped delay line to about 0.01 dB. Frequencies where competing roots disagree by more than 0.05 dB are marked. SILD = |SDD21| − |S′DD21|. FOM SILD (Eq. 8) is the RMS weighted by the IEEE 802.3 Wi over 0–50 GHz, with f_b = 106.25 GBd, f_t = 0.2365·f_b and f_r = 0.75·f_b (assumed values).</li>
+        <li>Loss is causal skin effect plus tan δ, applied equally to both modes. Markers: Bragg fₙ = n·c/(2Λ√ε); skew beat fₙ = n/(|Δτeo|·L).</li>
       </ul>
     </details>
   </aside>
@@ -58,30 +64,35 @@
     <section class="kpis" id="kpis" aria-live="polite"></section>
 
     <section class="grid">
+      <article class="card wide">
+        <header><h3>Intra-pair phase skew vs frequency</h3><span class="tag">Nozadze et al. Eqs. 2–3 · both directions</span></header>
+        <div class="legend" id="lg-sk"></div>
+        <div class="plot"><canvas id="c-sk"></canvas></div>
+      </article>
       <article class="card">
-        <header><h3>Insertion loss &amp; mode conversion</h3><span class="tag">SDD21 · SCD21</span></header>
+        <header><h3>Insertion loss &amp; mode conversion</h3><span class="tag">SDD21 · S′DD21 · SCD21</span></header>
         <div class="legend" id="lg-il"></div>
         <div class="plot"><canvas id="c-il"></canvas></div>
       </article>
       <article class="card">
-        <header><h3>Phase deviation vs frequency</h3><span class="tag">relative to uniform cable</span></header>
+        <header><h3>Skew-induced IL deviation</h3><span class="tag">SILD, Eq. 7</span></header>
+        <div class="legend" id="lg-sild"></div>
+        <div class="plot"><canvas id="c-sild"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Phase deviation vs frequency</h3><span class="tag">relative to uniform odd mode</span></header>
         <div class="legend" id="lg-ph"></div>
         <div class="plot"><canvas id="c-ph"></canvas></div>
       </article>
       <article class="card">
-        <header><h3>Intra-pair skew vs frequency</h3><span class="tag">τg,P − τg,N</span></header>
-        <div class="legend" id="lg-sf"></div>
-        <div class="plot"><canvas id="c-sf"></canvas></div>
-      </article>
-      <article class="card">
-        <header><h3>Skew ripple along the cable</h3><span class="tag">accumulated Δτ(z)</span></header>
-        <div class="legend" id="lg-sz"></div>
-        <div class="plot"><canvas id="c-sz"></canvas></div>
-      </article>
-      <article class="card">
-        <header><h3>Step response at far end</h3><span class="tag">t − τ<sub>ideal</sub></span></header>
+        <header><h3>Single-ended step at far end</h3><span class="tag">TDT · voltage-level-dependent skew</span></header>
         <div class="legend" id="lg-st"></div>
         <div class="plot"><canvas id="c-st"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Isolated-leg P/N delay difference</h3><span class="tag">accumulated Δτ(z), coupling ignored</span></header>
+        <div class="legend" id="lg-sz"></div>
+        <div class="plot"><canvas id="c-sz"></canvas></div>
       </article>
       <article class="card">
         <header><h3>First four periods</h3><span class="tag">local Dk and skew</span></header>
@@ -90,7 +101,7 @@
       </article>
     </section>
     <footer class="foot">
-      The same <code>twinax_sim.py</code> runs in your browser (Pyodide) or natively with <code>python serve.py</code>.
+      Skew definitions and SILD follow <a href="https://arxiv.org/abs/2511.01787" target="_blank" rel="noopener">Nozadze et al., arXiv:2511.01787</a>. The same <code>twinax_sim.py</code> runs in your browser (Pyodide) or natively with <code>python serve.py</code>.
     </footer>
   </main>
 </div>

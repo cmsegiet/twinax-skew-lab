@@ -16,3 +16,15 @@ Model: each leg is a cascade of ABCD slices (16 per period) with periodic Dk and
 Z, raised to the number of whole periods per block via repeated squaring; pitch
 jitter is block-wise; causal skin-effect + tan δ loss; legs uncoupled, so
 SDD21 = (S21P+S21N)/2, SCD21 = (S21P−S21N)/2.
+
+
+## Coupled-pair model (v2)
+
+The engine now models the pair as a coupled 4-port line (P 1→2, N 3→4), with even/odd impedance and delay (`ze`, `d_eo_ps_m`). It reports the frequency-domain phase skew in both directions, `skew21_ps` and `skew12_ps`, following Nozadze et al., arXiv:2511.01787, Eqs. 2–3. It also implements that paper's de-skew (Eq. 6), SILD (Eq. 7) and FOM SILD (Eq. 8).
+
+Validation, run with `python3 twinax_sim.py` and the checks in the commit message:
+- With uncoupled legs and a lumped skew τ, SILD = 20·log10|cos(πfτ)| to within 5×10⁻⁶ dB (paper Eq. 1).
+- With a coupled symmetric pair and a 2 ps lumped delay, `skew21` oscillates ±2 ps around 0 with period 1/(|Δτeo|·L), `skew12` stays at 2 ps, and |Sdd21| = |Sdd12| (paper Figs. 6a and 6c).
+- S is reciprocal to about 1e-12.
+
+Limitation: near half-beat frequencies, where FEXT exceeds through, Eq. 6 can have several roots with different SILD. The solver uses a Tikhonov-regularised minimum-norm root and flags frequencies where competing roots differ by more than 0.05 dB (`sild_amb_db`).
