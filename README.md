@@ -76,3 +76,15 @@ In microstrip the odd mode is faster (Δτeo > 0) and FEXT is negative. A thick 
 - Output keys: `s31`, `s11`, `tc_ns`, `next_t`, `fext_t`, `thru_t`. Summary keys: `next_pk_pct`, `fext_pk_pct`, `kb_est_pct`, `fext_width_ps`.
 
 Microstrip mode is treated as a uniform straight pair. The engine forces the periodic inputs (`dk_amp_pct`, `z_amp_pct`, `jitter_pct`, `harm_pct`) to zero. The UI hides pitch, Dk ripple, N-leg phase, pitch irregularity, profile harmonics, Z ripple and the "First four periods" plot, and replaces the Bragg KPI with NEXT/FEXT peaks. Only the static P/N Dk imbalance remains as a skew source.
+
+## v5: Phase animation tab
+
+A second tab, **Phase animation**, steps through the odd harmonics k·f0 of a square wave (f0 = `anim_f0_ghz`, default 2 GHz, harmonics up to `f_max_ghz`), one wave at a time, all from the engine:
+
+- **Along the cable.** `_station_phasors()` cuts the same cascade at `anim_stations` whole-period stations (plus z = L), terminates each cut in z0 and returns the far-end P wave S21 − S23 and −N wave S43 − S41 for a differential launch, with the uniform odd-mode phase removed. The tab draws the two legs' phase-shifted carriers (schematic, compressed), phasor dials at seven stations, and ∠P − ∠(−N) vs z. The same cable with `k_geo = inhom = 0` gives the dashed uncoupled reference, which grows linearly with z.
+- **Frequency domain.** `skew21_ps` and |SCD21| (linear) with the skew-beat markers. Each harmonic lights up as a dot when its wavefront reaches z = L.
+- **Time domain.** The far-end P and −N edges are rebuilt by summing the harmonics added so far, with the zero-crossing skew.
+
+Output key `anim`: `k`, `f_ghz`, `z_m`, and per harmonic × station `amp_p`, `ph_p_deg`, `amp_n`, `ph_n_deg`, `dphi_deg`, `dphi_unc_deg`. Also `skew_ps`, `skew_unc_ps` and `scd` at z = L.
+
+Checks: at every harmonic, `anim.skew_ps` equals `skew21_ps` and `anim.scd` equals |SCD21| to 1e-5. With `k_geo = inhom = 0`, the coupled and uncoupled phase curves are identical. Refactoring the cascade into `_cascade_parts()` leaves every existing output unchanged to floating-point rounding (about 1e-13 relative).

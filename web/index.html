@@ -82,7 +82,12 @@
   <main class="main">
     <section class="kpis" id="kpis" aria-live="polite"></section>
 
-    <section class="grid">
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" class="on" aria-selected="true" data-tab="tab-spectra">Spectra &amp; time domain</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="tab-anim">Phase animation</button>
+    </nav>
+
+    <section class="grid tabpanel" id="tab-spectra" role="tabpanel">
       <article class="card wide">
         <header><h3>Intra-pair phase skew vs frequency</h3><span class="tag">Nozadze et al. Eqs. 2–3 · both directions</span></header>
         <div class="legend" id="lg-sk"></div>
@@ -129,11 +134,45 @@
         <div class="plot"><canvas id="c-zm"></canvas></div>
       </article>
     </section>
+
+    <section class="grid tabpanel hidden" id="tab-anim" role="tabpanel">
+      <article class="card wide">
+        <header><h3>Phase accumulation along the cable</h3><span class="tag">differential launch · far-end P and −N of the first z metres</span></header>
+        <div class="anbar">
+          <button type="button" id="an-play">Pause</button>
+          <button type="button" id="an-step">Step wave</button>
+          <button type="button" id="an-restart">Restart</button>
+          <label class="anf0">Square-wave f0 <input type="range" id="an-f0" min="1" max="6" step="0.25" value="2"><span class="val" id="an-f0v"></span></label>
+          <label class="anchk"><input type="checkbox" id="an-unc" checked> Uncoupled reference</label>
+        </div>
+        <div class="anro" id="an-ro" aria-live="polite"></div>
+        <div class="legend">
+          <span><i style="border-color:var(--c-p)"></i>P leg</span>
+          <span><i style="border-color:var(--c-n)"></i>−N leg (inverted)</span>
+          <span><i style="border-color:var(--c-se)"></i>coupled ∠P − ∠(−N) / skew21</span>
+          <span><i class="dash" style="border-color:var(--c-ref)"></i>same pair, coupling off</span>
+          <span><i style="border-color:var(--c-mc)"></i>|SCD21| · skew-beat markers</span>
+        </div>
+        <div class="plot an-cable"><canvas id="an-cable"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Far-end phase skew, wave by wave</h3><span class="tag">skew21 ps (left) · |SCD21| linear (right)</span></header>
+        <div class="plot"><canvas id="an-freq"></canvas></div>
+      </article>
+      <article class="card">
+        <header><h3>Far-end edge built from harmonics</h3><span class="tag">odd harmonics of f0 up to f_max</span></header>
+        <div class="plot"><canvas id="an-time"></canvas></div>
+      </article>
+      <article class="card wide annote">
+        Each wave is one odd harmonic k·f0 of a square wave, launched differentially. The engine cuts the cable at whole periods, terminates the cut in 50 Ω and reports the far-end P and −N waves (S21 − S23 and S43 − S41), with the uniform odd-mode phase removed. Without coupling the static P/N imbalance makes the phase difference grow linearly with z and f. With even/odd coupling the two modes beat, so the phase difference stays bounded and the skew repeats at the beat spacing 1/(|Δτeo|·L), trading phase skew for mode conversion. The edge panel sums the harmonics at z = L, so its zero-crossing skew converges as waves are added.
+      </article>
+    </section>
     <footer class="foot">
       Skew definitions and SILD follow <a href="https://arxiv.org/abs/2511.01787" target="_blank" rel="noopener">Nozadze et al., arXiv:2511.01787</a>. The same <code>twinax_sim.py</code> runs in your browser (Pyodide) or natively with <code>python serve.py</code>.
     </footer>
   </main>
 </div>
+<script src="anim.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

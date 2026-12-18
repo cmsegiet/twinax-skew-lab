@@ -81,6 +81,7 @@
   state.xsec = 1;
   state.xs_coex = 0;
   state.xs_geom = 0;
+  state.anim_f0_ghz = 2;
   let lastParams = null, lastXs = null;
   const DERIVED = { eps_mean: "Mean effective Dk", loss_db_m_1g: "Conductor loss @1 GHz" };
 
@@ -375,6 +376,7 @@
 
   // ------------------------------------------------------------ render
   function render(r) {
+    if (window.PhaseAnim && r.anim) window.PhaseAnim.update(r);
     const S = r.summary, f = r.f_ghz;
     const periodic = Math.abs(r.params.dk_amp_pct) > 0 || Math.abs(r.params.z_amp_pct) > 0;
     const braggMarks = !periodic ? [] : S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: i === 0 ? `f_B ${b.toFixed(2)}` : `f_B ×${i + 1}` }));
@@ -596,5 +598,13 @@
     setEng("ready", `${engineLabel} · ${r.f_ghz.length} freq pts · ${ms.toFixed(0)} ms`);
     if (pending) run();
   }
+  // ------------------------------------------------------------ tabs
+  window.TwinaxApp = { setParam(k, v) { state[k] = v; schedule(); } };
+  const tabs = document.querySelectorAll(".tabs button");
+  tabs.forEach((b) => b.addEventListener("click", () => {
+    tabs.forEach((x) => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); document.getElementById(x.dataset.tab).classList.toggle("hidden", !on); });
+    if (window.PhaseAnim) window.PhaseAnim.show(b.dataset.tab === "tab-anim");
+  }));
+
   detect();
 })();
