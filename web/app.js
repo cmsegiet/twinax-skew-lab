@@ -116,7 +116,7 @@
         if (m.x == null || m.x < x.min || m.x > x.max) continue;
         const px = x.getPixelForValue(m.x);
         ctx.strokeStyle = m.color; ctx.globalAlpha = 0.6; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(px, a.top - 4); ctx.lineTo(px, a.bottom); ctx.stroke();
         ctx.globalAlpha = 1; ctx.setLineDash([]);
         const tw = ctx.measureText(m.label).width;
         // row 0 labels go right of the line, row 1 left, so close markers don't collide
@@ -124,7 +124,7 @@
         let lx = wantLeft ? px - 5 - tw : px + 5;
         if (lx + tw > a.right) lx = px - 5 - tw;
         if (lx < a.left) lx = px + 5;
-        const ly = a.top + 13 + Math.floor((m.row || 0) / 2) * 15;
+        const ly = a.top - 19 + Math.floor((m.row || 0) / 2) * 14;  // in the top padding, above the plot
         ctx.fillStyle = bg; ctx.globalAlpha = 0.85; ctx.fillRect(lx - 2, ly - 10, tw + 4, 13); ctx.globalAlpha = 1;
         ctx.fillStyle = m.color; ctx.fillText(m.label, lx, ly);
       }
@@ -151,6 +151,7 @@
       options: {
         animation: false, parsing: false, normalized: true, responsive: true, maintainAspectRatio: false,
         interaction: { mode: "nearest", axis: "x", intersect: false },
+        layout: { padding: { top: 34 } },
         plugins: {
           legend: { display: false }, vmarks: { marks: [] },
           tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(cfg.tipFmt ?? 3)}` }, titleFont: { size: 11 }, bodyFont: { size: 11 } },
