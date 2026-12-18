@@ -74,3 +74,5 @@ In microstrip the odd mode is faster (Δτeo > 0) and FEXT is negative. A thick 
 - Single-ended coupling vs frequency: S21, S41 (FEXT), S31 (NEXT) and S11, with P driven and the other ports in 50 Ω.
 - Crosstalk step response: NEXT and FEXT on N for a step on P. The weak-coupling estimate K_b = (k_L + k_C)/4 is drawn for reference. The responses are pre-delayed internally so the edge at t = 0 does not wrap around the FFT period.
 - Output keys: `s31`, `s11`, `tc_ns`, `next_t`, `fext_t`, `thru_t`. Summary keys: `next_pk_pct`, `fext_pk_pct`, `kb_est_pct`, `fext_width_ps`.
+
+Microstrip mode is treated as a uniform straight pair. The engine forces the periodic inputs (`dk_amp_pct`, `z_amp_pct`, `jitter_pct`, `harm_pct`) to zero. The UI hides pitch, Dk ripple, N-leg phase, pitch irregularity, profile harmonics, Z ripple and the "First four periods" plot, and replaces the Bragg KPI with NEXT/FEXT peaks. Only the static P/N Dk imbalance remains as a skew source.

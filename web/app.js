@@ -142,6 +142,7 @@
     document.getElementById("coupling-xs").classList.toggle("hidden", m !== 1);
     document.getElementById("coupling-direct").classList.toggle("hidden", m === 1);
     if (m === 1) drawXs();
+    applyGeomVis();
     if (run) { refreshVals(); schedule(0); }
   }
   for (const b of document.querySelectorAll("#xsMode button")) b.addEventListener("click", () => setMode(Number(b.dataset.m)));
@@ -152,7 +153,20 @@
     document.getElementById("msSliders").classList.toggle("hidden", c !== 2);
     for (const b of document.querySelectorAll("#xsCon button")) b.classList.toggle("on", Number(b.dataset.c) === c);
     drawXs();
+    applyGeomVis();
     if (run) { refreshVals(); schedule(0); }
+  }
+  // controls and views that only describe periodic twinax construction
+  const TWX_ONLY = ["pitch_mm", "dk_amp_pct", "leg_phase_deg", "jitter_pct", "harm_pct", "z_amp_pct"];
+  function isMs() { return state.xsec === 1 && state.xs_geom === 1; }
+  function applyGeomVis() {
+    const ms = isMs();
+    for (const k of TWX_ONLY) {
+      const el = document.getElementById("s-" + k);
+      if (el) el.closest(".ctl").classList.toggle("hidden", ms);
+    }
+    const zm = document.getElementById("c-zm");
+    if (zm) zm.closest(".card").classList.toggle("hidden", ms);
   }
   for (const b of document.querySelectorAll("#xsCon button")) b.addEventListener("click", () => setCon(Number(b.dataset.c)));
 
@@ -474,7 +488,9 @@
       kpi("FOM SILD", fx(fom, 3), "dB", `max ${fx(S.sild_max_db, 2)} dB · ` + (S.sild_amb_frac > 0 ? `${fx(S.sild_amb_frac * 100, 1)}% ambiguous` : "BER flat < 0.2"), fomTone),
       kpi("Skew beat period", S.f_beat_ghz ? fx(S.f_beat_ghz, 2) : "∞", "GHz", `1/(|Δτeo|·L) · Δτeo ${fx(S.d_eo_ps_m, 1)} ps/m`),
       kpi("TDT skew @ 50%", E["0.5"] == null ? "—" : fx(E["0.5"], 2), "ps", `20% ${ps(E["0.2"])} · 80% ${ps(E["0.8"])}`),
-      kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods · τ ${fx(S.delay_ns, 2)} ns`),
+      isMs()
+        ? kpi("Crosstalk NEXT / FEXT", `${fx(S.next_pk_pct, 1)} / ${fx(S.fext_pk_pct, 1)}`, "%", `K_b est ${fx(S.kb_est_pct, 2)}% · τ ${fx(S.delay_ns, 2)} ns`)
+        : kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods · τ ${fx(S.delay_ns, 2)} ns`),
       kpi("Worst excess IL", fx(S.worst_excess_db, 2), "dB", `at ${fx(S.worst_excess_ghz, 2)} GHz · SCD21 pk ${S.mc_peak_db <= -119 ? "< −120" : fx(S.mc_peak_db, 1)} dB`),
       kpi("SDD21 @ 26.56 GHz", fx(S.il_at_26g, 2), "dB", "Nyquist, 106G PAM4"),
     ].join("");

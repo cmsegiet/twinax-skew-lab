@@ -653,6 +653,10 @@ def simulate(params=None):
         p["loss_db_m_1g"] = 8.685889638 * r1g / (2.0 * xs["zo"])
         p["tan_d"] = p["ms_tand"] * xs["fill_o"]    # laminate tan(delta) x odd-mode filling factor
         xs = dict(xs, r_1g_ohm_m=r1g, loss_db_m_1g=p["loss_db_m_1g"], tan_eff=p["tan_d"])
+        # a straight PCB pair has no extrusion/wrap periodicity: the line is uniform along z
+        # (the pitch then only sets the slice length) and only the static P/N imbalance remains
+        for k in ("dk_amp_pct", "z_amp_pct", "jitter_pct", "harm_pct"):
+            p[k] = 0.0
     elif p["xsec"] > 0.5:
         xs = xsec_solve(p["xs_d_mm"], p["xs_t_mm"], p["xs_s_mm"], p["xs_er"], p["xs_gap_mm"], p["xs_res"],
                          p["xs_coex"] > 0.5)
