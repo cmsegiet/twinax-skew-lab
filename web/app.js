@@ -19,8 +19,8 @@
       hint: "Block-to-block pitch variation, which smears the Bragg nulls" },
     { key: "harm_pct", label: "Profile harmonics", min: 0, max: 100, step: 5, val: 0, unit: "%", fmt: 0,
       hint: "2nd and 3rd harmonic content, which adds nulls at 2f_B and 3f_B" },
-    { key: "z_amp_pct", label: "Geometric Z ripple", min: 0, max: 3, step: 0.05, val: 0.5, unit: "% pk", fmt: 2,
-      hint: "Wall thickness or diameter variation, in phase with Dk" },
+    { key: "z_amp_pct", label: "Geometric Z ripple", min: -3, max: 3, step: 0.05, val: 0.5, unit: "% pk", fmt: 2,
+      hint: "Positive: a thicker wall raises Z where Dk rises, partly cancelling the Dk-induced Z dip (½·Dk%). Negative: adds to it." },
     { key: "dk_imb_pct", label: "Static Dk imbalance", min: 0, max: 1, step: 0.01, val: 0, unit: "%", fmt: 2,
       hint: "Constant P/N difference, which gives linear skew per metre" },
     { key: "eps_mean", label: "Mean effective Dk", min: 1.3, max: 2.3, step: 0.01, val: 1.65, unit: "", fmt: 2 },
@@ -63,7 +63,7 @@
     { name: "Eccentric extrusion", v: {} },
     { name: "Static Dk imbalance", v: { dk_imb_pct: 0.4, dk_amp_pct: 1.0 } },
     { name: "Pitch jitter 4%", v: { jitter_pct: 4 } },
-    { name: "Long pitch + harmonics", v: { pitch_mm: 18, harm_pct: 70, dk_amp_pct: 2, z_amp_pct: 1 } },
+    { name: "Long pitch + harmonics", v: { pitch_mm: 18, harm_pct: 70, dk_amp_pct: 2, z_amp_pct: -0.5 } },
     { name: "In-phase variation", v: { leg_phase_deg: 0 } },
     { name: "Short pitch (2 mm)", v: { pitch_mm: 2, dk_amp_pct: 3 } },
   ];
@@ -155,7 +155,7 @@
   // ------------------------------------------------------------ render
   function render(r) {
     const S = r.summary, f = r.f_ghz;
-    const braggMarks = S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: `f_B${i ? "×" + (i + 1) : ""} ${b.toFixed(2)}` }));
+    const braggMarks = S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: i === 0 ? `f_B ${b.toFixed(2)}` : `×${i + 1}` }));
     const skewMark = S.f_skew_null_ghz && S.f_skew_null_ghz < 50 ? [{ x: S.f_skew_null_ghz, color: C.mc, label: `1/(2Δτ) ${S.f_skew_null_ghz.toFixed(2)}`, row: 1 }] : [];
 
     // insertion loss
@@ -165,7 +165,8 @@
     il.data.datasets[2].data = xy(f, r.il_p);
     il.data.datasets[3].data = xy(f, r.scd21);
     const ilMin = Math.min(...r.il_dd);
-    il.options.scales.y.min = Math.max(-90, Math.floor(Math.min(ilMin, r.il_ref[r.il_ref.length - 1]) / 5) * 5 - 5);
+    const floor = Math.min(ilMin, r.il_ref[r.il_ref.length - 1], S.mc_peak_db - 15);
+    il.options.scales.y.min = Math.max(-80, Math.floor(floor / 10) * 10);
     il.options.scales.y.max = 0;
     il.options.plugins.vmarks.marks = [...braggMarks, ...skewMark];
 
@@ -220,16 +221,15 @@
     const skewAbs = Math.abs(S.skew_out_ps);
     const fmtSkew = skewAbs < 1 ? fx(S.skew_out_ps * 1000, 1) : fx(S.skew_out_ps, 2);
     document.getElementById("kpis").innerHTML = [
-      kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods, ${fx(S.remainder_mm, 2)} mm partial`),
-      kpi("Output skew", fmtSkew, skewAbs < 1 ? "fs" : "ps", `Total delay ${fx(S.delay_ns, 3)} ns`),
+      kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods + ${fx(S.remainder_mm, 2)} mm · τ ${fx(S.delay_ns, 2)} ns`),
+      kpi("Output skew", fmtSkew, skewAbs < 1 ? "fs" : "ps", `Edge 50%: ${S.skew_step_ps == null ? "—" : Math.abs(S.skew_step_ps) < 1 ? fx(S.skew_step_ps * 1000, 0) + " fs" : fx(S.skew_step_ps, 2) + " ps"}`),
       kpi("Skew ripple along z", S.skew_ripple_pp_ps < 1 ? fx(S.skew_ripple_pp_ps * 1000, 1) : fx(S.skew_ripple_pp_ps, 2), S.skew_ripple_pp_ps < 1 ? "fs p-p" : "ps p-p", "Peak-to-peak Δτ(z)"),
       kpi("Worst excess IL", fx(S.worst_excess_db, 2), "dB", `at ${fx(S.worst_excess_ghz, 2)} GHz vs. uniform`),
       kpi("Peak SCD21", S.mc_peak_db <= -119 ? "< −120" : fx(S.mc_peak_db, 1), "dB", `at ${fx(S.mc_peak_ghz, 2)} GHz`),
       kpi("SDD21 @ 26.56 GHz", fx(S.il_at_26g, 2), "dB", "Nyquist, 106G PAM4"),
-      kpi("Edge skew (50%)", S.skew_step_ps == null ? "—" : Math.abs(S.skew_step_ps) < 1 ? fx(S.skew_step_ps * 1000, 0) : fx(S.skew_step_ps, 2), S.skew_step_ps != null && Math.abs(S.skew_step_ps) < 1 ? "fs" : "ps", "From the step response"),
     ].join("");
   }
-  document.getElementById("kpis").innerHTML = Array.from({ length: 7 }, () => `<div class="kpi skel"><div class="k">&nbsp;</div><div class="v">0000</div><div class="s">&nbsp;</div></div>`).join("");
+  document.getElementById("kpis").innerHTML = Array.from({ length: 6 }, () => `<div class="kpi skel"><div class="k">&nbsp;</div><div class="v">0000</div><div class="s">&nbsp;</div></div>`).join("");
 
   // ------------------------------------------------------------ engine
   const eng = document.getElementById("engine"), engText = document.getElementById("engineText");
