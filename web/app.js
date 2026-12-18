@@ -245,14 +245,63 @@
       if (r.ok && (await r.json()).ok) { mode = "api"; engineLabel = "CPython server"; setEng("ready", "Engine: native CPython"); run(); return; }
     } catch (_) { /* static hosting: fall through */ }
     mode = "pyodide";
-    worker = new Worker("worker.js");
-    worker.onmessage = (ev) => {
-      const m = ev.data;
+    const simUrl = new URL("twinax_sim.py", location.href).href;
+    const workerUrl = new URL("worker.js", location.href).href;
+    const onMsg = (m) => {
       if (m.type === "status") setEng("", m.text + "…");
       else if (m.type === "ready") { engineLabel = "Pyodide"; setEng("ready", "Engine: Python (Pyodide) ready"); run(); }
       else if (m.type === "result") done(JSON.parse(m.json), m.ms);
       else if (m.type === "error") { busy = false; setEng("err", "Error: " + m.text.slice(0, 120)); console.error(m.text); }
     };
+    // 1) normal worker  2) Blob worker (opaque-origin hosts)  3) main-thread Pyodide
+    try {
+      worker = new Worker(workerUrl);
+    } catch (e1) {
+      try {
+        const src = await (await fetch(workerUrl)).text();
+        worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+      } catch (e2) {
+        console.warn("Worker unavailable, running Python on the main thread", e2);
+        worker = null;
+      }
+    }
+    if (worker) {
+      let alive = false;
+      worker.onmessage = (ev) => { alive = true; onMsg(ev.data); };
+      worker.onerror = (ev) => { if (!alive) { worker.terminate(); worker = null; mainThread(simUrl, onMsg); } };
+      worker.postMessage({ type: "init", simUrl });
+    } else {
+      mainThread(simUrl, onMsg);
+    }
+  }
+
+  async function mainThread(simUrl, onMsg) {
+    try {
+      setEng("", "Loading Python runtime…");
+      await new Promise((res, rej) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js";
+        s.onload = res; s.onerror = () => rej(new Error("Could not load Pyodide"));
+        document.head.appendChild(s);
+      });
+      const py = await loadPyodide();
+      setEng("", "Loading NumPy…");
+      await py.loadPackage("numpy");
+      setEng("", "Loading simulator…");
+      py.FS.writeFile("twinax_sim.py", await (await fetch(simUrl)).text());
+      py.runPython("import sys; sys.path.insert(0, '.'); import twinax_sim");
+      const sim = py.globals.get("twinax_sim").simulate_json;
+      worker = {
+        postMessage: ({ id, params }) => setTimeout(() => {
+          try {
+            const t0 = performance.now();
+            const json = sim(JSON.stringify(params));
+            onMsg({ type: "result", id, json, ms: performance.now() - t0 });
+          } catch (e) { onMsg({ type: "error", text: String(e) }); }
+        }, 0),
+      };
+      onMsg({ type: "ready" });
+    } catch (e) { onMsg({ type: "error", text: String(e) }); }
   }
 
   function schedule(delay = 110) {
