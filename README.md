@@ -28,3 +28,17 @@ Validation, run with `python3 twinax_sim.py` and the checks in the commit messag
 - S is reciprocal to about 1e-12.
 
 Limitation: near half-beat frequencies, where FEXT exceeds through, Eq. 6 can have several roots with different SILD. The solver uses a Tikhonov-regularised minimum-norm root and flags frequencies where competing roots differ by more than 0.05 dB (`sild_amb_db`).
+
+## Cross-section mode (v3)
+
+Set `xsec=1` (the default in the UI) to derive the coupled-line parameters from a physical cross-section instead of entering `k_geo` and `inhom` directly. Inputs:
+
+| Param | Meaning |
+|---|---|
+| `xs_d_mm` | conductor diameter |
+| `xs_t_mm` | insulation wall thickness (each conductor) |
+| `xs_s_mm` | centre-to-centre spacing (`d + 2t` = touching; less merges the insulations, more leaves an air gap) |
+| `xs_er` | insulation Dk |
+| `xs_gap_mm` | air clearance between insulation and the stadium-shaped foil |
+
+`xsec_solve()` is a numpy-only 2D finite-volume Laplace solver on one quadrant, using symmetry planes. It solves the even and odd modes with and without dielectric, which gives Ze, Zo, both modal Dk, k_L, k_C, h and Δτeo. Its coax check is within 1% of the analytic C at a 5 µm grid. The default resolution is within about 0.5% in Zdiff and 2% in Δτeo of a 2× finer grid. Results are cached per geometry. Conductor loss in this mode is smooth-copper skin effect with the two-wire proximity factor, without shield or drain loss.

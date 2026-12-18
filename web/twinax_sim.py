@@ -78,7 +78,15 @@ DEFAULTS = {
     "pre_skew_ps": 0.0,      # SE delay on P in front of the cable, ps
     "loss_db_m_1g": 0.55,
     "tan_d": 0.0004,
-    "z0": 50.0,
+    "z0": 50.0,               # port reference impedance (single-ended)
+    "z_odd": 50.0,            # odd-mode impedance of the line (direct mode)
+    "xsec": 0.0,              # 1: derive coupling, Dk, Zo and loss from the cross-section
+    "xs_d_mm": 0.405,         # conductor diameter (26 AWG)
+    "xs_t_mm": 0.39,          # insulation wall thickness
+    "xs_s_mm": 1.185,         # centre-to-centre spacing (2R = touching)
+    "xs_er": 1.9,             # insulation Dk (foamed PE)
+    "xs_gap_mm": 0.01,        # air clearance between insulation and foil
+    "xs_res": 3.0,            # field-solver resolution factor
     "f_max_ghz": 50.0,
     "n_freq": 2000,
     "rise_ps": 12.0,
@@ -115,6 +123,159 @@ def _gamma_odd(f, p):
 
 
 # ----------------------------------------------------------------------------
+# cross-section mode: 2D electrostatic field solve of the twinax cross-section
+# ----------------------------------------------------------------------------
+# Geometry (all mm): two round conductors of diameter d at x = +/- s/2, each
+# in a round insulation of radial thickness t (outer radius R = d/2 + t).  If
+# s < 2R the insulations merge.  The foil shield is a stadium wrapped around
+# the insulation, offset by an air clearance g: two semicircles of radius
+# R + g about the conductor centres joined by flat sides at y = +/-(R + g).
+# This leaves air in the valleys between the round insulations and the flat
+# foil (and between the insulations if s > 2R).
+#
+# Method: cell-centred finite volume for div(eps grad phi) = 0 on one quadrant,
+# using symmetry: y = 0 is a Neumann plane; x = 0 is Neumann for the even mode
+# and Dirichlet (phi = 0) for the odd mode.  Interface eps is supersampled per
+# cell and combined harmonically across faces; conductor and shield are
+# staircased.  Capacitance comes from the field energy (variational), with and
+# without dielectric, giving per-conductor modal Ce, Co, Ce0, Co0 and so
+#   Z_m = 1/(c sqrt(C_m C0_m)),  eps_m = C_m / C0_m,  k_L = (Co0 - Ce0)/(Co0 + Ce0).
+
+EPS0 = 8.8541878128e-12
+XSEC_KEYS = ("xs_d_mm", "xs_t_mm", "xs_s_mm", "xs_er", "xs_gap_mm", "xs_res")
+_XSEC_CACHE = {}
+
+
+def _xs_masks(d, t, s, g, h, ss=4):
+    """Quadrant grid: returns eps fraction (dielectric), conductor and shield masks."""
+    R = d / 2 + t
+    X, Y = s / 2 + R + g, R + g
+    nx, ny = int(math.ceil(X / h)) + 1, int(math.ceil(Y / h)) + 1
+    xc = (np.arange(nx) + 0.5) * h
+    yc = (np.arange(ny) + 0.5) * h
+    cx = s / 2
+
+    def inside_shield(x, y):
+        dx = np.maximum(np.abs(x) - cx, 0.0)       # stadium about the two centres
+        return dx * dx + y * y <= (R + g) ** 2
+
+    def in_insul(x, y):
+        return ((x - cx) ** 2 + y ** 2 <= R * R) | ((x + cx) ** 2 + y ** 2 <= R * R)
+
+    # supersampled dielectric fill fraction
+    o = (np.arange(ss) + 0.5) / ss - 0.5
+    fx = (xc[None, :, None, None] + o[None, None, None, :] * h)
+    fy = (yc[:, None, None, None] + o[None, None, :, None] * h)
+    fill = in_insul(fx, fy).mean(axis=(2, 3))
+    Xc, Yc = np.meshgrid(xc, yc)
+    cond = (Xc - cx) ** 2 + Yc ** 2 <= (d / 2) ** 2
+    shield = ~inside_shield(Xc, Yc)
+    return fill, cond, shield
+
+
+def _xs_solve(epsc, cond, shield, odd, tol=1e-6, maxit=8000):
+    """Solve one quadrant; returns sum over faces of eps_face * dphi^2."""
+    ny, nx = epsc.shape
+    fixed = cond | shield
+    val = np.where(cond, 1.0, 0.0)
+    # face coefficients (harmonic mean); faces to fixed cells keep the free
+    # cell's eps (the conductor/shield surface lies on that face)
+    def hm(a, b):
+        return 2 * a * b / (a + b)
+    ex = hm(epsc[:, :-1], epsc[:, 1:])            # between (j,i) and (j,i+1)
+    ey = hm(epsc[:-1, :], epsc[1:, :])            # between (j,i) and (j+1,i)
+    fa, fb = fixed[:, :-1], fixed[:, 1:]
+    ex = np.where(fa & ~fb, epsc[:, 1:], np.where(fb & ~fa, epsc[:, :-1], ex))
+    ex = np.where(fa & fb, 0.0, ex)
+    fa, fb = fixed[:-1, :], fixed[1:, :]
+    ey = np.where(fa & ~fb, epsc[1:, :], np.where(fb & ~fa, epsc[:-1, :], ey))
+    ey = np.where(fa & fb, 0.0, ey)
+    # x = 0 face: Neumann (even) or Dirichlet 0 at half-cell distance (odd)
+    w0 = 2 * epsc[:, 0] if odd else np.zeros(ny)
+    # outer boundary of the quadrant box is entirely shield (fixed 0) by
+    # construction, and y = 0 is Neumann: no extra faces needed.
+    free = ~fixed
+
+    diag = np.zeros_like(epsc)
+    diag[:, :-1] += ex; diag[:, 1:] += ex
+    diag[:-1, :] += ey; diag[1:, :] += ey
+    diag[:, 0] += w0
+
+    def apply(u):
+        # A u for the full grid (fixed cells treated as variables, masked later)
+        r = diag * u
+        r[:, :-1] -= ex * u[:, 1:]; r[:, 1:] -= ex * u[:, :-1]
+        r[:-1, :] -= ey * u[1:, :]; r[1:, :] -= ey * u[:-1, :]
+        return r
+
+    b = -apply(val)
+    b[fixed] = 0.0
+    x = np.zeros_like(epsc)
+    r = b.copy()
+    Minv = np.where(free, 1.0 / np.maximum(diag, 1e-30), 0.0)
+    z = Minv * r
+    p_ = z.copy()
+    rz = float(np.sum(r * z))
+    bn = math.sqrt(float(np.sum(b * b))) or 1.0
+    for it in range(maxit):
+        Ap = apply(p_)
+        Ap[fixed] = 0.0
+        a = rz / float(np.sum(p_ * Ap))
+        x += a * p_
+        r -= a * Ap
+        if math.sqrt(float(np.sum(r * r))) < tol * bn:
+            break
+        z = Minv * r
+        rz2 = float(np.sum(r * z))
+        p_ = z + (rz2 / rz) * p_
+        rz = rz2
+    phi = np.where(fixed, val, x)
+    W = float(np.sum(ex * np.diff(phi, axis=1) ** 2) + np.sum(ey * np.diff(phi, axis=0) ** 2)
+              + np.sum(w0 * phi[:, 0] ** 2))
+    return W, it + 1, phi
+
+
+def xsec_solve(d, t, s, er, g=0.0, res=1.0):
+    """Modal parameters of the cross-section.  Lengths in mm."""
+    key = (round(d, 5), round(t, 5), round(s, 5), round(er, 5), round(g, 5), round(res, 3))
+    if key in _XSEC_CACHE:
+        return _XSEC_CACHE[key]
+    s = max(s, d * 1.02)
+    R = d / 2 + t
+    h = min(d / 2, t) / (12.0 * res)              # >= 12 cells across the radius and the wall
+    h = max(h, (s / 2 + R + g) / 240.0)           # cap the grid (about 240 x 120 cells)
+    fill, cond, shield = _xs_masks(d, t, s, g, h)
+    eps_d = 1.0 + (er - 1.0) * fill
+    eps_a = np.ones_like(fill)
+    out = {}
+    its = 0
+    for name, odd in (("e", False), ("o", True)):
+        Wd, n1, phi = _xs_solve(eps_d, cond, shield, odd)
+        Wa, n2, _ = _xs_solve(eps_a, cond, shield, odd)
+        its += n1 + n2
+        # full-section energy = 4 quadrants; U = 1/2 eps0 sum -> per-conductor C = U
+        out["C" + name] = 2 * EPS0 * Wd
+        out["C0" + name] = 2 * EPS0 * Wa
+        if odd:
+            out["phi_o"] = phi
+    Ce, Co, Ce0, Co0 = out["Ce"], out["Co"], out["C0e"], out["C0o"]
+    eps_e, eps_o = Ce / Ce0, Co / Co0
+    ze = 1.0 / (C0 * math.sqrt(Ce * Ce0))
+    zo = 1.0 / (C0 * math.sqrt(Co * Co0))
+    k_l = (Co0 - Ce0) / (Co0 + Ce0)
+    k_c = (Co - Ce) / (Co + Ce)
+    eps_s = eps_o * (1 + k_l) / (1 + k_c)
+    eps_m = k_c * eps_s / k_l if k_l > 1e-9 else eps_s
+    h_inh = (eps_m - 1) / (eps_s - 1) - 1 if eps_s > 1 + 1e-9 else 0.0
+    res_d = dict(ze=ze, zo=zo, zdiff=2 * zo, zcm=ze / 2, eps_e=eps_e, eps_o=eps_o, k_l=k_l, k_c=k_c,
+                 inhom=h_inh, d_eo_ps_m=(math.sqrt(eps_e) - math.sqrt(eps_o)) / C0 * 1e12,
+                 grid_mm=h, cells=int(fill.size), iters=its,
+                 fill_frac=float(np.mean(fill[~(cond | shield)])))
+    _XSEC_CACHE[key] = res_d
+    return res_d
+
+
+# ----------------------------------------------------------------------------
 # 4x4 chain-matrix machinery (batched over frequency: shape (F,4,4))
 # ----------------------------------------------------------------------------
 def _coupling(p):
@@ -126,10 +287,10 @@ def _coupling(p):
     eps_s = 1.0 + a
     eps_m = 1.0 + a * (1.0 + h)
     eps_e = (eps_s - k * eps_m) / (1.0 - k)
-    ls = p["z0"] / C0 * math.sqrt((eps_s + k * eps_m) / ((1.0 - k) * (1.0 - k * k)))
+    ls = p["z_odd"] / C0 * math.sqrt((eps_s + k * eps_m) / ((1.0 - k) * (1.0 - k * k)))
     cs_air = 1.0 / (C0 * C0 * ls * (1.0 - k * k))
     t_o, t_e = math.sqrt(eo) / C0, math.sqrt(eps_e) / C0
-    ze = p["z0"] * math.sqrt((1 + k) * (eps_s + k * eps_m) / ((1 - k) * (eps_s - k * eps_m)))
+    ze = p["z_odd"] * math.sqrt((1 + k) * (eps_s + k * eps_m) / ((1 - k) * (eps_s - k * eps_m)))
     return dict(k=k, h=h, a=a, eps_s=eps_s, eps_m=eps_m, eps_e=eps_e, ls=ls, cs_air=cs_air,
                 t_o=t_o, t_e=t_e, d_eo=t_e - t_o, ze=ze, k_c=k * eps_m / eps_s)
 
@@ -303,12 +464,23 @@ def simulate(params=None):
     if params:
         p.update({k: float(v) for k, v in params.items() if k in DEFAULTS})
     p["n_freq"] = int(p["n_freq"])
+    xs = None
+    if p["xsec"] > 0.5:
+        xs = xsec_solve(p["xs_d_mm"], p["xs_t_mm"], p["xs_s_mm"], p["xs_er"], p["xs_gap_mm"], p["xs_res"])
+        p["k_geo"], p["inhom"], p["eps_mean"], p["z_odd"] = xs["k_l"], xs["inhom"], xs["eps_o"], xs["zo"]
+        # smooth-copper skin loss, odd mode; two-wire proximity factor, no shield/drain loss
+        d_m, s_m = p["xs_d_mm"] * 1e-3, max(p["xs_s_mm"], 1.02 * p["xs_d_mm"]) * 1e-3
+        rs = math.sqrt(math.pi * 1e9 * 4e-7 * math.pi * 1.72e-8)
+        u = s_m / d_m
+        r1g = rs / (math.pi * d_m) * u / math.sqrt(u * u - 1.0)
+        p["loss_db_m_1g"] = 8.685889638 * r1g / (2.0 * xs["zo"])
+        xs = dict(xs, r_1g_ohm_m=r1g, loss_db_m_1g=p["loss_db_m_1g"])
 
     f = np.linspace(0, p["f_max_ghz"] * 1e9, p["n_freq"] + 1)[1:]
     df = f[1] - f[0]
     w = 2 * np.pi * f
     L = p["length_m"]
-    Rf = 2 * p["z0"] * p["loss_db_m_1g"] / 8.685889638 * np.sqrt(f / 1e9)
+    Rf = 2 * p["z_odd"] * p["loss_db_m_1g"] / 8.685889638 * np.sqrt(f / 1e9)
     cp = _coupling(p)
     phP, phN = 0.0, math.radians(p["leg_phase_deg"])
     pitch_nom = p["pitch_mm"] / 1000.0
@@ -513,6 +685,8 @@ def simulate(params=None):
             "ze_ohm": cp["ze"],
             "d_eo_ps_m": cp["d_eo"] * 1e12,
             "eps_even": cp["eps_e"],
+            "z_odd": p["z_odd"],
+            "xsec": xs,
         },
     }
 

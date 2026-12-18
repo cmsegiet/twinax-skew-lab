@@ -12,13 +12,30 @@
       hint: "Peak periodic deviation of each leg's effective Dk" },
     { key: "length_m", label: "Cable length", min: 0.25, max: 5, step: 0.01, val: 1.5, unit: "m", fmt: 2 },
   ];
-  const COUPLING = [
+  const AWG = (d) => Math.round(36 - 39 * Math.log(d / 0.127) / Math.log(92));
+  const XSEC = [
+    { key: "xs_d_mm", label: "Conductor diameter", min: 0.15, max: 0.65, step: 0.005, val: 0.405, unit: "mm", fmt: 3,
+      extra: (v) => ` · ${AWG(v)} AWG` },
+    { key: "xs_t_mm", label: "Insulation thickness", min: 0.1, max: 0.8, step: 0.005, val: 0.39, unit: "mm", fmt: 3,
+      hint: "Radial wall of each conductor's insulation" },
+    { key: "xs_s_mm", label: "Centre spacing", min: 0.3, max: 2.5, step: 0.005, val: 1.185, unit: "mm", fmt: 3,
+      extra: () => { const g = state.xs_s_mm - (state.xs_d_mm + 2 * state.xs_t_mm);
+        return Math.abs(g) < 0.0025 ? " · touching" : g < 0 ? ` · merged ${(-g).toFixed(3)}` : ` · air gap ${g.toFixed(3)}`; },
+      hint: "Conductor centre to centre. d + 2t means the insulations touch; less merges them into a web, more leaves an air gap." },
+    { key: "xs_er", label: "Insulation Dk", min: 1.3, max: 2.3, step: 0.01, val: 1.9, unit: "", fmt: 2,
+      hint: "Bulk Dk of the insulation: about 1.5–1.9 for foamed PE, 2.1 for FEP, 2.25 for solid PE" },
+    { key: "xs_gap_mm", label: "Shield clearance", min: 0, max: 0.1, step: 0.005, val: 0.01, unit: "mm", fmt: 3,
+      hint: "Air between the insulation and the foil all round" },
+  ];
+  const DIRECT = [
     { key: "k_geo", label: "Geometric coupling k_L", min: 0, max: 0.3, step: 0.005, val: 0.16, unit: "", fmt: 3,
       extra: () => { const c = derived(); return ` · Ze ${c.ze.toFixed(1)} Ω`; },
       hint: "Lm/Ls, set by wire spacing and shield. In air, capacitive coupling equals it. 0 means uncoupled legs (stripline-like, constant skew)." },
     { key: "inhom", label: "Dielectric inhomogeneity h", min: -0.3, max: 0.3, step: 0.005, val: 0.13, unit: "", fmt: 3,
       extra: () => { const c = derived(); return ` · Δτeo ${c.deo >= 0 ? "+" : "−"}${Math.abs(c.deo).toFixed(1)} ps/m`; },
       hint: "Dk excess seen by the coupling field relative to each leg's own field. 0: uniform fill, equal mode speeds. Positive: even mode faster (dual-extruded twinax). Negative: odd mode faster. The mode split, and so the skew oscillation period 1/(|Δτeo|·L), scales with k_L, h and Dk − 1." },
+  ];
+  const COUPLING = [
     { key: "pre_skew_ps", label: "Lumped delay on P (left end)", min: -5, max: 5, step: 0.05, val: 0, unit: "ps", fmt: 2,
       hint: "Matched delay line before the cable, as in the paper's Figs. 5–6" },
   ];
@@ -33,13 +50,17 @@
       hint: "2nd and 3rd harmonic content, which adds nulls at 2f_B and 3f_B" },
     { key: "z_amp_pct", label: "Geometric Z ripple", min: -3, max: 3, step: 0.05, val: 0.5, unit: "% pk", fmt: 2,
       hint: "Positive: a thicker wall raises Z where Dk rises, partly cancelling the Dk-induced Z dip (½·Dk%). Negative: adds to it." },
-    { key: "eps_mean", label: "Mean effective Dk", min: 1.3, max: 2.3, step: 0.01, val: 1.65, unit: "", fmt: 2 },
+    { key: "eps_mean", label: "Mean effective Dk", min: 1.3, max: 2.3, step: 0.01, val: 1.65, unit: "", fmt: 2,
+      hint: "Odd-mode effective Dk. Set by the field solve in cross-section mode." },
     { key: "loss_db_m_1g", label: "Conductor loss @1 GHz", min: 0.2, max: 1.4, step: 0.01, val: 0.55, unit: "dB/m", fmt: 2,
-      hint: "Per leg, scaling as √f; roughly 0.4 for 26 AWG and 0.7 for 32 AWG" },
+      hint: "Odd-mode conductor loss, scaling as √f. In cross-section mode it is smooth-copper skin loss from the diameter and spacing." },
     { key: "rise_ps", label: "Stimulus rise time", min: 5, max: 40, step: 1, val: 12, unit: "ps", fmt: 0 },
   ];
-  const ALL = [...PRIMARY, ...COUPLING, ...SECONDARY];
+  const ALL = [...PRIMARY, ...XSEC, ...DIRECT, ...COUPLING, ...SECONDARY];
   const state = Object.fromEntries(ALL.map((c) => [c.key, c.val]));
+  state.xsec = 1;
+  let lastParams = null, lastXs = null;
+  const DERIVED = { eps_mean: "Mean effective Dk", loss_db_m_1g: "Conductor loss @1 GHz" };
 
   // mirrors twinax_sim._coupling (display only; the engine recomputes it)
   function derived() {
@@ -60,14 +81,28 @@
         ${c.hint ? `<div class="hint">${c.hint}</div>` : ""}`;
       host.appendChild(wrap);
       const inp = wrap.querySelector("input");
-      inp.addEventListener("input", () => { state[c.key] = parseFloat(inp.value); refreshVals(); schedule(); });
+      inp.addEventListener("input", () => { state[c.key] = parseFloat(inp.value); refreshVals(); if (c.key.startsWith("xs_")) drawXs(); schedule(); });
     }
   }
   function showVal(c) {
-    document.getElementById("v-" + c.key).textContent = Number(state[c.key]).toFixed(c.fmt) + (c.unit ? " " + c.unit : "") + (c.extra ? c.extra(state[c.key]) : "");
+    const el = document.getElementById("v-" + c.key);
+    const wrap = el.closest(".ctl");
+    if (DERIVED[c.key]) {
+      const on = state.xsec === 1;
+      wrap.classList.toggle("derived", on);
+      if (on) {
+        const v = lastParams ? lastParams[c.key] : null;
+        el.textContent = (v == null ? "…" : Number(v).toFixed(c.fmt)) + (c.unit ? " " + c.unit : "") + " · solved";
+        if (v != null) document.getElementById("s-" + c.key).value = v;
+        return;
+      }
+      document.getElementById("s-" + c.key).value = state[c.key];
+    }
+    el.textContent = Number(state[c.key]).toFixed(c.fmt) + (c.unit ? " " + c.unit : "") + (c.extra ? c.extra(state[c.key]) : "");
   }
   function refreshVals() { for (const c of ALL) if (document.getElementById("v-" + c.key)) showVal(c); }
   function setAll(vals) {
+    setMode(vals.xsec ?? 0, false);
     for (const c of ALL) {
       state[c.key] = vals[c.key] ?? c.val;
       document.getElementById("s-" + c.key).value = state[c.key];
@@ -75,13 +110,59 @@
     refreshVals();
     schedule(0);
   }
+
+  // ------------------------------------------------------------ cross-section mode
+  function setMode(m, run = true) {
+    state.xsec = m;
+    for (const b of document.querySelectorAll("#xsMode button")) b.classList.toggle("on", Number(b.dataset.m) === m);
+    document.getElementById("coupling-xs").classList.toggle("hidden", m !== 1);
+    document.getElementById("coupling-direct").classList.toggle("hidden", m === 1);
+    if (m === 1) drawXs();
+    if (run) { refreshVals(); schedule(0); }
+  }
+  for (const b of document.querySelectorAll("#xsMode button")) b.addEventListener("click", () => setMode(Number(b.dataset.m)));
+
+  function drawXs() {
+    const d = state.xs_d_mm, t = state.xs_t_mm, g = state.xs_gap_mm, s = Math.max(state.xs_s_mm, 1.02 * d);
+    const R = d / 2 + t, Rs = R + g, W = 300, H = 150, pad = 14;
+    const sc = Math.min((W - 2 * pad) / (s + 2 * Rs), (H - 2 * pad) / (2 * Rs));
+    const cx = W / 2, cy = H / 2, X = (v) => cx + v * sc, r = (v) => v * sc;
+    const a = s / 2;
+    const stadium = `M ${X(-a)} ${cy - r(Rs)} L ${X(a)} ${cy - r(Rs)} A ${r(Rs)} ${r(Rs)} 0 0 1 ${X(a)} ${cy + r(Rs)} L ${X(-a)} ${cy + r(Rs)} A ${r(Rs)} ${r(Rs)} 0 0 1 ${X(-a)} ${cy - r(Rs)} Z`;
+    const ins = getComputedStyle(document.documentElement).getPropertyValue("--c-n").trim();
+    document.getElementById("xsSvg").innerHTML = `
+      <path d="${stadium}" fill="#0d1013" stroke="#c9ced3" stroke-width="2"/>
+      <circle cx="${X(-a)}" cy="${cy}" r="${r(R)}" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>
+      <circle cx="${X(a)}" cy="${cy}" r="${r(R)}" fill="${ins}" fill-opacity=".28" stroke="${ins}" stroke-opacity=".7"/>
+      <circle cx="${X(-a)}" cy="${cy}" r="${r(d / 2)}" fill="#d08a4a"/>
+      <circle cx="${X(a)}" cy="${cy}" r="${r(d / 2)}" fill="#d08a4a"/>
+      <text x="${X(-a)}" y="${cy + 4}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" fill="#0d1013">P</text>
+      <text x="${X(a)}" y="${cy + 4}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" fill="#0d1013">N</text>
+      <text x="${cx}" y="${cy - r(Rs) + 12}" text-anchor="middle" font-size="10" font-family="JetBrains Mono, monospace" fill="#8a96a1">air</text>`;
+  }
+  function renderXs(xs) {
+    const o = document.getElementById("xsOut");
+    if (!xs) { o.innerHTML = ""; return; }
+    const row = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+    o.innerHTML = [
+      row("Zdiff", xs.zdiff.toFixed(1) + " Ω"), row("Zcm", xs.zcm.toFixed(1) + " Ω"),
+      row("εeff odd", xs.eps_o.toFixed(3)), row("εeff even", xs.eps_e.toFixed(3)),
+      row("k_L", xs.k_l.toFixed(3)), row("k_C", xs.k_c.toFixed(3)),
+      row("h", (xs.inhom >= 0 ? "+" : "") + xs.inhom.toFixed(3)), row("Δτeo", xs.d_eo_ps_m.toFixed(1) + " ps/m"),
+      row("loss 1G", xs.loss_db_m_1g.toFixed(2) + " dB/m"), row("grid", (xs.grid_mm * 1000).toFixed(1) + " µm"),
+    ].join("");
+  }
   buildControls(document.getElementById("primary"), PRIMARY, true);
+  buildControls(document.getElementById("xsSliders"), XSEC, false);
+  buildControls(document.getElementById("coupling-direct"), DIRECT, false);
   buildControls(document.getElementById("coupling"), COUPLING, false);
   buildControls(document.getElementById("secondary"), SECONDARY, false);
+  setMode(1, false);
   refreshVals();
 
   const PRESETS = [
-    { name: "Default: eccentric extrusion", v: {} },
+    { name: "Cross-section: 26 AWG, touching", v: { xsec: 1 } },
+    { name: "Direct: eccentric extrusion", v: {} },
     { name: "Paper Fig. 6: 2 ps delay line", v: { dk_amp_pct: 0, z_amp_pct: 0, dk_imb_pct: 0, pre_skew_ps: 2 } },
     { name: "Uncoupled legs (constant skew)", v: { k_geo: 0 } },
     { name: "Coupled, uniform fill (h = 0)", v: { inhom: 0, dk_imb_pct: 0.4, dk_amp_pct: 1.0 } },
@@ -90,6 +171,7 @@
     { name: "Long pitch + harmonics", v: { pitch_mm: 18, harm_pct: 70, dk_amp_pct: 2, z_amp_pct: -0.5 } },
     { name: "In-phase variation", v: { leg_phase_deg: 0 } },
     { name: "Short pitch (2 mm)", v: { pitch_mm: 2, dk_amp_pct: 3 } },
+    { name: "Cross-section: 30 AWG, merged web", v: { xsec: 1, xs_d_mm: 0.255, xs_t_mm: 0.26, xs_s_mm: 0.7 } },
   ];
   const ph = document.getElementById("presets");
   for (const p of PRESETS) {
@@ -112,21 +194,32 @@
       ctx.save();
       ctx.font = "11px 'JetBrains Mono', monospace";
       const bg = col("--card") || "#14191e";
-      for (const m of marks) {
-        if (m.x == null || m.x < x.min || m.x > x.max) continue;
-        const px = x.getPixelForValue(m.x);
+      const placed = [[], []];                    // label boxes per text line
+      const fits = (line, x0, x1) => x0 >= a.left - 2 && x1 <= a.right + 2 && placed[line].every(([p0, p1]) => x1 + 6 < p0 || x0 > p1 + 6);
+      const vis = marks.filter((m) => m.x != null && m.x >= x.min && m.x <= x.max)
+        .map((m) => ({ ...m, px: x.getPixelForValue(m.x) })).sort((u, v) => u.px - v.px);
+      for (const m of vis) {
         ctx.strokeStyle = m.color; ctx.globalAlpha = 0.6; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(px, a.top - 4); ctx.lineTo(px, a.bottom); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(m.px, a.top - 4); ctx.lineTo(m.px, a.bottom); ctx.stroke();
         ctx.globalAlpha = 1; ctx.setLineDash([]);
+      }
+      // greedy: lower line first (nearest its marker), right then left of the line; skip if nothing fits
+      const order = [...vis].sort((u, v) => (u.row || 0) % 2 - (v.row || 0) % 2 || u.px - v.px);
+      for (const m of order) {
         const tw = ctx.measureText(m.label).width;
-        // row 0 labels go right of the line, row 1 left, so close markers don't collide
-        const wantLeft = (m.row || 0) % 2 === 1;
-        let lx = wantLeft ? px - 5 - tw : px + 5;
-        if (lx + tw > a.right) lx = px - 5 - tw;
-        if (lx < a.left) lx = px + 5;
-        const ly = a.top - 19 + Math.floor((m.row || 0) / 2) * 14;  // in the top padding, above the plot
-        ctx.fillStyle = bg; ctx.globalAlpha = 0.85; ctx.fillRect(lx - 2, ly - 10, tw + 4, 13); ctx.globalAlpha = 1;
-        ctx.fillStyle = m.color; ctx.fillText(m.label, lx, ly);
+        const pref = (m.row || 0) % 2 === 1 ? ["L", "R"] : ["R", "L"];
+        let done = false;
+        for (const line of [1, 0]) {
+          for (const side of pref) {
+            const lx = side === "R" ? m.px + 4 : m.px - 4 - tw;
+            if (!fits(line, lx, lx + tw)) continue;
+            placed[line].push([lx, lx + tw]);
+            const ly = a.top - 19 + line * 14;
+            ctx.fillStyle = m.color; ctx.fillText(m.label, lx, ly);
+            done = true; break;
+          }
+          if (done) break;
+        }
       }
       ctx.restore();
     },
@@ -260,6 +353,9 @@
 
     for (const c of Object.values(charts)) c.update("none");
     renderKpis(S);
+    lastParams = r.params; lastXs = S.xsec;
+    renderXs(state.xsec === 1 ? S.xsec : null);
+    refreshVals();
   }
 
   function kpi(k, v, unit, sub, tone) {
