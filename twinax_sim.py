@@ -102,6 +102,8 @@ DEFAULTS = {
     "rise_ps": 12.0,
     "baud_gbd": 106.25,      # for FOM_SILD weighting (224G PAM4)
     "seed": 7,
+    "anim_f0_ghz": 2.0,      # phase-animation tab: square-wave fundamental
+    "anim_stations": 48,     # phase-animation tab: stations along the cable
 }
 
 
@@ -635,6 +637,120 @@ def _block_plan(p):
     return counts, pitches, rem
 
 
+def _cascade_parts(w, Rf, p, cp, counts, pitches, rem):
+    """Per-block period cells and the trailing partial-period chain.
+
+    Returns ([(cell, n_periods, pitch), ...], tail) where cell is the chain
+    matrix of one period (SEG_PER_PERIOD slices) and tail covers the remainder
+    (or None). The full cable is tail @ cell_K^n_K @ ... @ cell_1^n_1."""
+    phP, phN = 0.0, math.radians(p["leg_phase_deg"])
+    pitch_nom = p["pitch_mm"] / 1000.0
+
+    def slice_LC(theta):
+        return _local_LC(cp, _leg_delta(theta, p, phP, +1), _leg_delta(theta, p, phN, -1),
+                         _leg_g(theta, p, phP), _leg_g(theta, p, phN))
+
+    blocks = []
+    u = (np.arange(SEG_PER_PERIOD) + 0.5) / SEG_PER_PERIOD
+    for n_k, pk in zip(counts, pitches):
+        if n_k == 0:
+            continue
+        cell = None
+        for th in 2 * np.pi * u:
+            Ls, Cs = slice_LC(th)
+            m = _seg_chain(w, Rf, Ls, Cs, pk / SEG_PER_PERIOD, p)
+            cell = m if cell is None else m @ cell
+        blocks.append((cell, int(n_k), float(pk)))
+    tail = None
+    if rem > 1e-9:
+        n_seg = max(1, int(math.ceil(rem / pitch_nom * SEG_PER_PERIOD)))
+        seg = rem / n_seg
+        for th in 2 * np.pi * (np.arange(n_seg) + 0.5) * seg / pitch_nom:
+            Ls, Cs = slice_LC(th)
+            m = _seg_chain(w, Rf, Ls, Cs, seg, p)
+            tail = m if tail is None else m @ tail
+    return blocks, tail
+
+
+def _pre_delay(w, ps):
+    """Matched lossless SE delay line on P (identity on N), chain form."""
+    th = w * ps * 1e-12
+    Dl = np.zeros((len(w), 4, 4), dtype=complex)
+    Dl[:, 0, 0] = Dl[:, 2, 2] = np.cos(th)
+    Dl[:, 0, 2] = Dl[:, 2, 0] = -1j * np.sin(th)
+    Dl[:, 1, 1] = Dl[:, 3, 3] = 1.0
+    return Dl
+
+
+def _station_phasors(w, Rf, p, cp, counts, pitches, rem, n_st):
+    """Differential launch, far-end P and -N waves of the first z metres.
+
+    Each station is the cable cut at a whole period (the last one at z = L),
+    with the cut end terminated in z0. Returns z (m) and the complex P and -N
+    waves, normalised so an ideal lossless line gives magnitude 1."""
+    blocks, tail = _cascade_parts(w, Rf, p, cp, counts, pitches, rem)
+    n_tot = sum(n for _, n, _ in blocks)
+    targets = sorted(set(int(round(i * n_tot / max(1, n_st - (1 if tail is not None else 0))))
+                         for i in range(n_st + 1)))
+    targets = [t for t in targets if t <= n_tot]
+    eye = np.broadcast_to(np.eye(4, dtype=complex), (len(w), 4, 4)).copy()
+    total = _pre_delay(w, p["pre_skew_ps"]) if p["pre_skew_ps"] != 0 else eye
+    chains, zs = [], []
+    done, z, bi, used = 0, 0.0, 0, 0
+    for t in targets:
+        while done < t:
+            cell, n_k, pk = blocks[bi]
+            step = min(t - done, n_k - used)
+            total = _mpow(cell, step) @ total
+            done += step; used += step; z += step * pk
+            if used == n_k:
+                bi += 1; used = 0
+        chains.append(total.copy()); zs.append(z)
+    if tail is not None:
+        chains.append(tail @ total); zs.append(p["length_m"])
+    Pw, Nw = [], []
+    for ch in chains:
+        S = _chain_to_S(ch)
+        S21, S23, S41, S43 = S[:, 2, 0], S[:, 2, 1], S[:, 3, 0], S[:, 3, 1]
+        Pw.append(S21 - S23)          # = sqrt(2) * SSD21
+        Nw.append(S43 - S41)          # = sqrt(2) * SSD41 (the -N wave)
+    return np.array(zs), np.array(Pw).T, np.array(Nw).T
+
+
+def _anim(p, cp, counts, pitches, rem):
+    """Wave-by-wave data for the phase-animation tab: odd harmonics of a
+    square wave at anim_f0_ghz, far-end P and -N phasors at stations along
+    the cable, for the coupled pair and for the same pair with coupling off."""
+    f0 = max(0.25, float(p["anim_f0_ghz"])) * 1e9
+    k = np.arange(1, 2 * 25, 2)
+    k = k[k * f0 <= p["f_max_ghz"] * 1e9 * (1 + 1e-9)]
+    if len(k) == 0:
+        k = np.array([1])
+    f = k * f0
+    w = 2 * np.pi * f
+    Rf = 2 * p["z_odd"] * p["loss_db_m_1g"] / 8.685889638 * np.sqrt(f / 1e9)
+    n_st = int(p["anim_stations"])
+    z, Pw, Nw = _station_phasors(w, Rf, p, cp, counts, pitches, rem, n_st)
+    cpu = _coupling(dict(p, k_geo=0.0, inhom=0.0))
+    zu, Pu, Nu = _station_phasors(w, Rf, p, cpu, counts, pitches, rem, n_st)
+    rot = np.exp(1j * _gamma_odd(f, p).imag[:, None] * z[None, :])   # remove mean odd-mode phase
+    Pw, Nw, Pu, Nu = Pw * rot, Nw * rot, Pu * rot, Nu * rot
+    unwrap = lambda a: np.unwrap(np.angle(a), axis=1)
+    dph = unwrap(Pw / Nw)
+    dph_u = unwrap(Pu / Nu)
+    r4 = lambda a, n=4: np.round(np.asarray(a, float), n).tolist()
+    return {
+        "f0_ghz": f0 / 1e9, "k": k.tolist(), "f_ghz": r4(f / 1e9),
+        "z_m": r4(z, 6),
+        "amp_p": r4(np.abs(Pw)), "ph_p_deg": r4(np.degrees(unwrap(Pw)), 3),
+        "amp_n": r4(np.abs(Nw)), "ph_n_deg": r4(np.degrees(unwrap(Nw)), 3),
+        "dphi_deg": r4(np.degrees(dph), 3), "dphi_unc_deg": r4(np.degrees(dph_u), 3),
+        "skew_ps": r4(-dph[:, -1] / w * 1e12),
+        "skew_unc_ps": r4(-dph_u[:, -1] / w * 1e12),
+        "scd": r4(np.abs(Pw[:, -1] - Nw[:, -1]) / 2, 5),
+    }
+
+
 # ----------------------------------------------------------------------------
 # main entry
 # ----------------------------------------------------------------------------
@@ -679,40 +795,17 @@ def simulate(params=None):
     pitch_nom = p["pitch_mm"] / 1000.0
     counts, pitches, rem = _block_plan(p)
 
-    def slice_LC(theta):
-        return _local_LC(cp, _leg_delta(theta, p, phP, +1), _leg_delta(theta, p, phN, -1),
-                         _leg_g(theta, p, phP), _leg_g(theta, p, phN))
-
-    # ---- cascade the cable --------------------------------------------------
+    blocks, tail = _cascade_parts(w, Rf, p, cp, counts, pitches, rem)
     total = None
-    u = (np.arange(SEG_PER_PERIOD) + 0.5) / SEG_PER_PERIOD
-    for n_k, pk in zip(counts, pitches):
-        if n_k == 0:
-            continue
-        cell = None
-        for th in 2 * np.pi * u:
-            Ls, Cs = slice_LC(th)
-            m = _seg_chain(w, Rf, Ls, Cs, pk / SEG_PER_PERIOD, p)
-            cell = m if cell is None else m @ cell
+    for cell, n_k, _ in blocks:
         blk = _mpow(cell, int(n_k))
         total = blk if total is None else blk @ total
-    if rem > 1e-9:
-        n_seg = max(1, int(math.ceil(rem / pitch_nom * SEG_PER_PERIOD)))
-        seg = rem / n_seg
-        for th in 2 * np.pi * (np.arange(n_seg) + 0.5) * seg / pitch_nom:
-            Ls, Cs = slice_LC(th)
-            m = _seg_chain(w, Rf, Ls, Cs, seg, p)
-            total = m if total is None else m @ total
+    if tail is not None:
+        total = tail if total is None else tail @ total
 
     # optional matched SE delay on P, in front of the cable (port-1 side)
     if p["pre_skew_ps"] != 0:
-        # reciprocal matched z0 line on P (lossless), identity on N
-        th = w * p["pre_skew_ps"] * 1e-12
-        Dl = np.zeros((len(f), 4, 4), dtype=complex)
-        Dl[:, 0, 0] = Dl[:, 2, 2] = np.cos(th)
-        Dl[:, 0, 2] = Dl[:, 2, 0] = -1j * np.sin(th)
-        Dl[:, 1, 1] = Dl[:, 3, 3] = 1.0
-        total = total @ Dl
+        total = total @ _pre_delay(w, p["pre_skew_ps"])
 
     S = _chain_to_S(total)
     # paper port numbering: P line 1->2, N line 3->4
@@ -879,6 +972,7 @@ def simulate(params=None):
         "s31": r4(np.maximum(db(S31), -120), 3), "s11": r4(np.maximum(db(S11), -120), 3),
         "tc_ns": r4(tc * 1e9, 4), "next_t": r4(nx_c * 100, 4), "fext_t": r4(fx_c * 100, 4), "thru_t": r4(th_c * 100, 3),
         "t_ps": r4(t_win, 3), "step_p": r4(st_p[win], 5), "step_n": r4(st_n[win], 5), "step_d": r4(st_d[win], 5),
+        "anim": _anim(p, cp, counts, pitches, rem),
         "summary": {
             "f_bragg_ghz": f_bragg / 1e9,
             "bragg_ghz": [b / 1e9 for b in braggs],
