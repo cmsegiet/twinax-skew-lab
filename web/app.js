@@ -99,15 +99,22 @@
       const { ctx, chartArea: a, scales: { x } } = chart;
       ctx.save();
       ctx.font = "11px 'JetBrains Mono', monospace";
+      const bg = col("--card") || "#14191e";
       for (const m of marks) {
         if (m.x == null || m.x < x.min || m.x > x.max) continue;
         const px = x.getPixelForValue(m.x);
-        ctx.strokeStyle = m.color; ctx.globalAlpha = 0.75; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
+        ctx.strokeStyle = m.color; ctx.globalAlpha = 0.6; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
-        ctx.globalAlpha = 1; ctx.fillStyle = m.color; ctx.setLineDash([]);
+        ctx.globalAlpha = 1; ctx.setLineDash([]);
         const tw = ctx.measureText(m.label).width;
-        const lx = px + 4 + tw > a.right ? px - 4 - tw : px + 4;
-        ctx.fillText(m.label, lx, a.top + 12 + (m.row || 0) * 13);
+        // row 0 labels go right of the line, row 1 left, so close markers don't collide
+        const wantLeft = (m.row || 0) % 2 === 1;
+        let lx = wantLeft ? px - 5 - tw : px + 5;
+        if (lx + tw > a.right) lx = px - 5 - tw;
+        if (lx < a.left) lx = px + 5;
+        const ly = a.top + 13 + Math.floor((m.row || 0) / 2) * 15;
+        ctx.fillStyle = bg; ctx.globalAlpha = 0.85; ctx.fillRect(lx - 2, ly - 10, tw + 4, 13); ctx.globalAlpha = 1;
+        ctx.fillStyle = m.color; ctx.fillText(m.label, lx, ly);
       }
       ctx.restore();
     },
@@ -123,9 +130,9 @@
     lg.innerHTML = cfg.series.map((s) => `<span><i class="${s.dash ? "dash" : ""}" style="border-color:${s.color}"></i>${s.label}</span>`).join("");
     const scales = {
       x: { type: "linear", min: cfg.xMin, max: cfg.xMax, title: { display: true, text: cfg.xTitle }, grid: { color: C.grid }, ticks: { maxTicksLimit: 8 } },
-      y: { title: { display: true, text: cfg.yTitle }, grid: { color: C.grid }, ticks: { maxTicksLimit: 7 } },
+      y: { title: { display: true, text: cfg.yTitle }, grid: { color: C.grid }, ticks: { maxTicksLimit: 7, includeBounds: false } },
     };
-    if (cfg.y2Title) scales.y2 = { position: "right", title: { display: true, text: cfg.y2Title }, grid: { display: false }, ticks: { maxTicksLimit: 7 } };
+    if (cfg.y2Title) scales.y2 = { position: "right", title: { display: true, text: cfg.y2Title }, grid: { display: false }, ticks: { maxTicksLimit: 7, includeBounds: false } };
     return new Chart(document.getElementById(id), {
       type: "line",
       data: { datasets: ds },
@@ -174,9 +181,9 @@
   function render(r) {
     const S = r.summary, f = r.f_ghz;
     const periodic = Math.abs(r.params.dk_amp_pct) > 0 || Math.abs(r.params.z_amp_pct) > 0;
-    const braggMarks = !periodic ? [] : S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: i === 0 ? `f_B ${b.toFixed(2)}` : `×${i + 1}` }));
-    const beatMarks = (S.beat_ghz || []).map((b, i) => ({ x: b, color: C.mc, label: i === 0 ? `1/(|Δτeo|L) ${b.toFixed(2)}` : `×${i + 1}`, row: 1 }));
-    const nyq = [{ x: 26.5625, color: C.ref, label: "Nyquist 26.56", row: 2 }];
+    const braggMarks = !periodic ? [] : S.bragg_ghz.map((b, i) => ({ x: b, color: C.p, label: i === 0 ? `f_B ${b.toFixed(2)}` : `f_B ×${i + 1}` }));
+    const beatMarks = (S.beat_ghz || []).map((b, i) => ({ x: b, color: C.mc, label: i === 0 ? `beat ${b.toFixed(2)}` : `beat ×${i + 1}`, row: 1 }));
+    const nyq = [{ x: 26.5625, color: C.ref, label: "Nyquist", row: 2 }];
 
     // phase skew (paper Eqs. 2-3)
     const sk = charts.sk;
@@ -251,10 +258,10 @@
     const E = S.edge_skew_ps || {};
     const fom = S.fom_sild_db, fomTone = fom < 0.1 ? "good" : fom < 0.25 ? "warn" : "bad";
     document.getElementById("kpis").innerHTML = [
-      kpi("Peak phase skew L→R", fx(S.skew21_pk_ps, 2), "ps", `R→L ${fx(S.skew12_pk_ps, 2)} ps · LF ${fx(S.skew21_lf_ps, 2)} / ${fx(S.skew12_lf_ps, 2)}`),
-      kpi("Isolated-leg skew", fx(S.skew_iso_ps, 2), "ps", "Στ_P − Στ_N if legs were uncoupled"),
-      kpi("FOM SILD", fx(fom, 3), "dB", `max |SILD| ${fx(S.sild_max_db, 2)} dB · ` + (S.sild_amb_frac > 0 ? `${fx(S.sild_amb_frac * 100, 1)}% ambiguous` : "paper: BER flat < 0.2–0.3"), fomTone),
-      kpi("Skew beat period", S.f_beat_ghz ? fx(S.f_beat_ghz, 2) : "∞", "GHz", `1/(|Δτeo|·L) · k ${fx(S.k_coupling, 3)}`),
+      kpi("Peak phase skew L→R", fx(S.skew21_pk_ps, 2), "ps", `R→L ${fx(S.skew12_pk_ps, 2)} ps · LF ${fx(S.skew21_lf_ps, 2)}`),
+      kpi("Isolated-leg skew", fx(S.skew_iso_ps, 2), "ps", "if legs were uncoupled"),
+      kpi("FOM SILD", fx(fom, 3), "dB", `max ${fx(S.sild_max_db, 2)} dB · ` + (S.sild_amb_frac > 0 ? `${fx(S.sild_amb_frac * 100, 1)}% ambiguous` : "BER flat < 0.2"), fomTone),
+      kpi("Skew beat period", S.f_beat_ghz ? fx(S.f_beat_ghz, 2) : "∞", "GHz", `1/(|Δτeo|·L) · k ${fx(S.k_coupling, 2)}`),
       kpi("TDT skew @ 50%", E["0.5"] == null ? "—" : fx(E["0.5"], 2), "ps", `20% ${ps(E["0.2"])} · 80% ${ps(E["0.8"])}`),
       kpi("Bragg null f_B", fx(S.f_bragg_ghz, 2), "GHz", `${S.n_periods} periods · τ ${fx(S.delay_ns, 2)} ns`),
       kpi("Worst excess IL", fx(S.worst_excess_db, 2), "dB", `at ${fx(S.worst_excess_ghz, 2)} GHz · SCD21 pk ${S.mc_peak_db <= -119 ? "< −120" : fx(S.mc_peak_db, 1)} dB`),
